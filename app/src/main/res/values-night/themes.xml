@@ -3,6 +3,8 @@
     <style name="AppTheme" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">#FF121212</item>
         <item name="android:statusBarColor">#FF121212</item>
+        <item name="android:navigationBarColor">#FF121212</item>
+        <item name="android:colorAccent">#FFAAAAAA</item>
         <item name="android:windowLightStatusBar">false</item>
     </style>
 </resources>

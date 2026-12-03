@@ -1,6 +1,8 @@
-package com.example.hotspotchess
+package com.example.hotspotchess.data
 
 import android.content.Context
+import com.example.hotspotchess.core.AnalysisResult
+import com.example.hotspotchess.core.Pgn
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -43,7 +45,13 @@ data class SavedGame(
     val sanMoves: List<String>,
     val baseTimeMs: Long,
     val analysis: List<SavedEval>? = null
-)
+) {
+    fun toPgn(): String {
+        val whiteName = if (youWhite) "You" else opponent
+        val blackName = if (youWhite) opponent else "You"
+        return Pgn.export(whiteName, blackName, result, sanMoves, timestamp, baseTimeMs)
+    }
+}
 
 /** Stores completed games locally in SharedPreferences so history persists across sessions. */
 object GameHistoryStore {

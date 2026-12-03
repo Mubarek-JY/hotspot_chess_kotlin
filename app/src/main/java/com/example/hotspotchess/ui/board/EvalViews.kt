@@ -1,4 +1,4 @@
-package com.example.hotspotchess
+package com.example.hotspotchess.ui.board
 
 import android.content.Context
 import android.graphics.Canvas
@@ -9,16 +9,9 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.view.MotionEvent
 import android.view.View
+import com.example.hotspotchess.core.MoveQuality
 import kotlin.math.max
 import kotlin.math.roundToInt
-
-enum class MoveQuality(val badge: String, val label: String, val color: Int) {
-    BEST("", "Best", 0xFF81B64C.toInt()),
-    GOOD("", "Good", 0xFF96BC4B.toInt()),
-    INACCURACY("?!", "Inaccuracy", 0xFFF0C15C.toInt()),
-    MISTAKE("?", "Mistake", 0xFFE6912C.toInt()),
-    BLUNDER("??", "Blunder", 0xFFCA3431.toInt())
-}
 
 data class GraphPoint(
     val winProb: Float,
@@ -165,7 +158,6 @@ class EvalGraphView(ctx: Context) : View(ctx) {
 
         fun yAt(winProb: Float): Float = pad + (1f - winProb.coerceIn(0f, 1f)) * chartH
 
-        // Draw filled White-advantage area for contiguous analyzed segments.
         val count = minOf(points.size, totalPlies + 1)
         var segStart = -1
         for (i in 0..count) {
@@ -178,11 +170,9 @@ class EvalGraphView(ctx: Context) : View(ctx) {
             }
         }
 
-        // Draw 50% equal evaluation midline above the fill so it stays visible.
         val midY = pad + chartH / 2f
         c.drawLine(0f, midY, w, midY, midLinePaint)
 
-        // Draw blunder/mistake/inaccuracy markers.
         for (i in 0 until count) {
             val pt = points[i] ?: continue
             val q = pt.quality ?: continue
@@ -192,7 +182,6 @@ class EvalGraphView(ctx: Context) : View(ctx) {
             }
         }
 
-        // Draw selected ply cursor line + dot.
         val cursorX = xAt(selectedPly)
         c.drawLine(cursorX, 0f, cursorX, h, cursorPaint)
         points.getOrNull(selectedPly)?.let { pt ->

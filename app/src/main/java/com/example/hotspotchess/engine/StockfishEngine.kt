@@ -1,5 +1,6 @@
-package com.example.hotspotchess
+package com.example.hotspotchess.engine
 
+import com.example.hotspotchess.core.AnalysisResult
 import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.File
@@ -10,15 +11,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
-data class EngineAnalysis(
-    val depth: Int,
-    val whiteCp: Int?,
-    val whiteMate: Int?,
-    val bestMoveUci: String,
-    val pvUci: List<String>
-)
-
-/** UCI process wrapper for the engine binary embedded in the app APK. */
+/** UCI process wrapper for the Stockfish binary embedded in the app APK. */
 class StockfishEngine(private val executable: File) {
     private val queue = LinkedBlockingQueue<String>()
     private val closed = AtomicBoolean(false)
@@ -73,7 +66,7 @@ class StockfishEngine(private val executable: File) {
         fen: String,
         whiteToMove: Boolean,
         moveTimeMs: Long,
-        callback: (Result<EngineAnalysis>) -> Unit
+        callback: (Result<AnalysisResult>) -> Unit
     ) {
         runSearch(fen, skill = 20, moveTimeMs = moveTimeMs, whiteToMove = whiteToMove, callback = callback)
     }
@@ -83,7 +76,7 @@ class StockfishEngine(private val executable: File) {
         skill: Int,
         moveTimeMs: Long,
         whiteToMove: Boolean,
-        callback: (Result<EngineAnalysis>) -> Unit
+        callback: (Result<AnalysisResult>) -> Unit
     ) {
         val myId = activeSearchId.incrementAndGet()
         if (inSearch.get()) {
@@ -114,7 +107,7 @@ class StockfishEngine(private val executable: File) {
         }.apply { name = "stockfish-search"; isDaemon = true; start() }
     }
 
-    private fun readSearchResult(whiteToMove: Boolean, seconds: Long): EngineAnalysis {
+    private fun readSearchResult(whiteToMove: Boolean, seconds: Long): AnalysisResult {
         var bestDepth = 0
         var latestCp: Int? = null
         var latestMate: Int? = null
@@ -142,7 +135,7 @@ class StockfishEngine(private val executable: File) {
             } else if (line.startsWith("bestmove ")) {
                 val raw = line.split(Regex("\\s+")).getOrNull(1).orEmpty()
                 val move = if (raw == "(none)") "" else raw
-                return EngineAnalysis(bestDepth, latestCp, latestMate, move, latestPv)
+                return AnalysisResult(bestDepth, latestCp, latestMate, null, move, latestPv)
             }
         }
     }

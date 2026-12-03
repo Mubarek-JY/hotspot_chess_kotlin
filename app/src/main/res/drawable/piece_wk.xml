@@ -1,0 +1,37 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="45dp"
+    android:height="45dp"
+    android:viewportWidth="45"
+    android:viewportHeight="45">
+    <!-- Top cross with clean outlined white core so it reads on both dark and light squares -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:strokeColor="#141414"
+        android:strokeWidth="1.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M21.4,5.5 L23.6,5.5 L23.6,7.1 L25.6,7.1 L25.6,9.2 L23.6,9.2 L23.6,12.2 L21.4,12.2 L21.4,9.2 L19.4,9.2 L19.4,7.1 L21.4,7.1 Z" />
+    <!-- Center miter dome -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:strokeColor="#141414"
+        android:strokeWidth="1.5"
+        android:strokeLineCap="butt"
+        android:strokeLineJoin="round"
+        android:pathData="M22.5,25 C22.5,25 27,17.5 25.5,14.5 C25.5,14.5 24.5,12 22.5,12 C20.5,12 19.5,14.5 19.5,14.5 C18,17.5 22.5,25 22.5,25 Z" />
+    <!-- Main crown + pedestal -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:strokeColor="#141414"
+        android:strokeWidth="1.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M11.5,37 C17,40.5 27,40.5 32.5,37 L32.5,30 C32.5,30 41.5,25.5 38.5,19.5 C34.5,13 25,16 22.5,23.5 L22.5,27 L22.5,23.5 C19,16 9.5,13 6.5,19.5 C3.5,25.5 11.5,29.5 11.5,29.5 Z" />
+    <!-- Crown arc ribs & pedestal bands -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#141414"
+        android:strokeWidth="1.3"
+        android:strokeLineCap="round"
+        android:pathData="M11.5,30 C17,27 27,27 32.5,30 M11.5,33.5 C17,30.5 27,30.5 32.5,33.5 M11.5,37 C17,34 27,34 32.5,37" />
+</vector>

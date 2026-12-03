@@ -1,4 +1,4 @@
-package com.example.hotspotchess
+package com.example.hotspotchess.ui.board
 
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
@@ -8,11 +8,24 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.view.MotionEvent
 import android.view.View
 import android.view.animation.DecelerateInterpolator
+import com.example.hotspotchess.core.Game
+import com.example.hotspotchess.core.KING
+import com.example.hotspotchess.core.Move
+import com.example.hotspotchess.core.MoveQuality
+import com.example.hotspotchess.core.PAWN
+import com.example.hotspotchess.core.Pos
+import com.example.hotspotchess.core.QUEEN
+import com.example.hotspotchess.core.applyPremoveBoard
+import com.example.hotspotchess.core.premoveTargets
+import com.example.hotspotchess.data.BoardPalette
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 /** Draws the board with plain Canvas calls (no image assets, no libraries). */
 class BoardView(ctx: Context) : View(ctx) {
@@ -23,6 +36,10 @@ class BoardView(ctx: Context) : View(ctx) {
     var displayLastMove: Move? = null
     var canMove = false
     var premoveEnabled = false
+    var boardPalette: BoardPalette = BoardPalette.SLATE
+    var showCoordinates = true
+    var animateMoves = true
+    var showLegalDots = true
     var onMove: ((Int, Int) -> Unit)? = null
     var onPremove: ((Int, Int, Int) -> Unit)? = null
     var onClearPremoves: (() -> Unit)? = null
@@ -31,6 +48,8 @@ class BoardView(ctx: Context) : View(ctx) {
     private var premoves: List<Move> = emptyList()
     private var targets: List<Int> = emptyList()
     private var bestMoveArrow: Move? = null
+    private var badgeSquare: Int = -1
+    private var badgeQuality: MoveQuality? = null
 
     private var animMove: Move? = null
     private var animPiece: Int = 0
@@ -40,23 +59,29 @@ class BoardView(ctx: Context) : View(ctx) {
     private var animProgress: Float = 1f
     private var moveAnimator: ValueAnimator? = null
 
-    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
-    private val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textAlign = Paint.Align.CENTER
-        style = Paint.Style.STROKE
-        color = Color.BLACK
-    }
     private val sq = Paint()
-    private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x66000000 }
-    private val premoveDot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x66D32F2F }
+    private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x88D0D0D0.toInt() }
+    private val premoveDot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x668D8170 }
     private val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xCC66BB6A.toInt()
+        color = 0xCC7CB342.toInt()
         strokeCap = Paint.Cap.ROUND
     }
     private val arrowHead = Path()
+    private val coordPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    private val badgeFill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val badgeRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = Color.WHITE
+    }
+    private val badgeText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        color = Color.WHITE
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
 
-    // VS15 requests text presentation so Android does not substitute a black emoji.
-    private val glyph = arrayOf("", "♟︎", "♞︎", "♝︎", "♜︎", "♛︎", "♚︎")
+    private val pieceDrawables: Map<Int, Drawable> = ChessPieces.loadAll(ctx)
 
     fun refresh() {
         selected = -1
@@ -82,7 +107,19 @@ class BoardView(ctx: Context) : View(ctx) {
         invalidate()
     }
 
+    /** Displays a Chess.com-style move quality badge (e.g. red ?? for blunder) at the top-right of [square]. */
+    fun setMoveBadge(square: Int, quality: MoveQuality?) {
+        badgeSquare = square
+        badgeQuality = quality
+        invalidate()
+    }
+
     fun animateMove(m: Move, pos: Pos = game.pos) {
+        if (!animateMoves) {
+            cancelAnimation()
+            invalidate()
+            return
+        }
         cancelAnimation()
         val movedPiece = pos.b[m.to]
         if (movedPiece == 0) return
@@ -156,10 +193,7 @@ class BoardView(ctx: Context) : View(ctx) {
 
     override fun onDraw(c: Canvas) {
         val cell = width / 8f
-        fill.textSize = cell * 0.8f
-        outline.textSize = cell * 0.8f
-        outline.strokeWidth = cell * 0.03f
-        val textY = fill.descent() + fill.ascent()
+        coordPaint.textSize = cell * 0.21f
         val shown = displayPosition ?: game.pos
         val showPreview = displayPosition == null && !canMove && premoveEnabled && premoves.isNotEmpty()
         val shownBoard = if (showPreview) previewBoard() else shown.b
@@ -167,53 +201,93 @@ class BoardView(ctx: Context) : View(ctx) {
         val last = displayLastMove ?: if (displayPosition == null) game.last else null
         val checkedKing = if (shown.inCheck()) shown.kingSq(shown.white) else -1
         val activeAnim = if (!showPreview && displayPosition == null) animMove else null
+        val slate = boardPalette == BoardPalette.SLATE
+
         for (row in 0..7) for (col in 0..7) {
             val file = if (flipped) 7 - col else col
             val rank = if (flipped) row else 7 - row
             val i = rank * 8 + file
             val x = col * cell
             val y = row * cell
-            sq.color = if ((file + rank) % 2 == 0) 0xFFB58863.toInt() else 0xFFF0D9B5.toInt()
+            val isDarkSq = (file + rank) % 2 == 0
+            sq.color = if (isDarkSq) boardPalette.darkSquare else boardPalette.lightSquare
             c.drawRect(x, y, x + cell, y + cell, sq)
-            if (i == checkedKing) {
-                sq.color = 0x88FF7777.toInt()
+            if (last != null && i == last.from) {
+                sq.color = if (slate) 0xFF58634E.toInt() else 0x55FFEB3B
                 c.drawRect(x, y, x + cell, y + cell, sq)
             }
-            if (last != null && (i == last.from || i == last.to)) {
-                sq.color = 0x66FFEB3B
+            if (last != null && i == last.to) {
+                sq.color = if (slate) 0xFF76733E.toInt() else 0x66FFEB3B
+                c.drawRect(x, y, x + cell, y + cell, sq)
+            }
+            if (i == checkedKing) {
+                sq.color = 0xAA9F5757.toInt()
                 c.drawRect(x, y, x + cell, y + cell, sq)
             }
             if (i in premoveSquares) {
-                sq.color = 0x77EF5350.toInt()
+                sq.color = 0x778D8170
                 c.drawRect(x, y, x + cell, y + cell, sq)
             }
             if (i == selected) {
-                sq.color = if (canMove) 0x8800C853.toInt() else 0x88FF7043.toInt()
+                sq.color = if (canMove) 0x887A8A68.toInt() else 0x888A6F60.toInt()
                 c.drawRect(x, y, x + cell, y + cell, sq)
+            }
+            if (showCoordinates) {
+                val oppositeSq = if (isDarkSq) boardPalette.lightSquare else boardPalette.darkSquare
+                coordPaint.color = if (slate) 0xAACCCCCC.toInt() else oppositeSq
+                if (col == 0) {
+                    coordPaint.textAlign = Paint.Align.LEFT
+                    c.drawText("${rank + 1}", x + cell * 0.06f, y + cell * 0.24f, coordPaint)
+                }
+                if (row == 7) {
+                    coordPaint.textAlign = Paint.Align.RIGHT
+                    c.drawText("${'a' + file}", x + cell * 0.94f, y + cell * 0.94f, coordPaint)
+                }
             }
             val p = shownBoard[i]
             val hiddenForAnim = activeAnim != null && (i == activeAnim.to || i == animRookTo)
             if (p != 0 && !hiddenForAnim) {
-                drawPiece(c, p, x + cell / 2, y + cell / 2, textY)
+                drawPiece(c, p, x + cell / 2, y + cell / 2, cell)
             }
-            if (i in targets) {
+            if (showLegalDots && i in targets) {
                 c.drawCircle(x + cell / 2, y + cell / 2, cell * 0.14f, if (canMove) dot else premoveDot)
             }
         }
         if (activeAnim != null) {
             val (fx, fy) = squareCenter(activeAnim.from, cell)
             val (tx, ty) = squareCenter(activeAnim.to, cell)
-            drawPiece(c, animPiece, fx + (tx - fx) * animProgress, fy + (ty - fy) * animProgress, textY)
+            drawPiece(c, animPiece, fx + (tx - fx) * animProgress, fy + (ty - fy) * animProgress, cell)
             if (animRookFrom >= 0 && animRookTo >= 0 && animRookPiece != 0) {
                 val (rfx, rfy) = squareCenter(animRookFrom, cell)
                 val (rtx, rty) = squareCenter(animRookTo, cell)
-                drawPiece(c, animRookPiece, rfx + (rtx - rfx) * animProgress, rfy + (rty - rfy) * animProgress, textY)
+                drawPiece(c, animRookPiece, rfx + (rtx - rfx) * animProgress, rfy + (rty - rfy) * animProgress, cell)
             }
         }
         val arrow = bestMoveArrow
         if (arrow != null && activeAnim == null) {
             drawArrow(c, arrow.from, arrow.to, cell)
         }
+        val q = badgeQuality
+        if (q != null && q.badge.isNotEmpty() && badgeSquare in 0..63 && activeAnim == null) {
+            drawSquareBadge(c, badgeSquare, q, cell)
+        }
+    }
+
+    private fun drawSquareBadge(c: Canvas, square: Int, quality: MoveQuality, cell: Float) {
+        val file = square % 8
+        val rank = square / 8
+        val col = if (flipped) 7 - file else file
+        val row = if (flipped) rank else 7 - rank
+        val bx = col * cell + cell * 0.80f
+        val by = row * cell + cell * 0.20f
+        val radius = cell * 0.19f
+        badgeFill.color = quality.color
+        badgeRing.strokeWidth = cell * 0.025f
+        c.drawCircle(bx, by, radius, badgeFill)
+        c.drawCircle(bx, by, radius, badgeRing)
+        badgeText.textSize = cell * 0.20f
+        val ty = badgeText.descent() + badgeText.ascent()
+        c.drawText(quality.badge, bx, by - ty / 2f, badgeText)
     }
 
     private fun drawArrow(c: Canvas, from: Int, to: Int, cell: Float) {
@@ -255,15 +329,13 @@ class BoardView(ctx: Context) : View(ctx) {
         return (col + 0.5f) * cell to (row + 0.5f) * cell
     }
 
-    private fun drawPiece(c: Canvas, piece: Int, cx: Float, cy: Float, textY: Float) {
-        val lightPiece = piece > 0
-        fill.color = if (lightPiece) Color.WHITE else Color.BLACK
-        // Draw the contrasting edge first; painting it after the fill can
-        // overwhelm the thin chess glyphs on high-density displays.
-        outline.color = if (lightPiece) Color.BLACK else Color.WHITE
-        val y = cy - textY / 2
-        c.drawText(glyph[abs(piece)], cx, y, outline)
-        c.drawText(glyph[abs(piece)], cx, y, fill)
+    private fun drawPiece(c: Canvas, piece: Int, cx: Float, cy: Float, cell: Float) {
+        val drawable = pieceDrawables[piece] ?: return
+        val halfSize = (cell * 0.47f).roundToInt()
+        val left = cx.roundToInt() - halfSize
+        val top = cy.roundToInt() - halfSize
+        drawable.setBounds(left, top, left + halfSize * 2, top + halfSize * 2)
+        drawable.draw(c)
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {

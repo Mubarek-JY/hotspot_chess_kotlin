@@ -1,43 +1,8 @@
-package com.example.hotspotchess
+package com.example.hotspotchess.core
 
 import kotlin.math.abs
 
-// Piece codes: positive = white, negative = black, 0 = empty.
-const val PAWN = 1
-const val KNIGHT = 2
-const val BISHOP = 3
-const val ROOK = 4
-const val QUEEN = 5
-const val KING = 6
-
-private const val OFF = 99 // returned for off-board lookups
-
-private val KN = listOf(1 to 2, 2 to 1, 2 to -1, 1 to -2, -1 to -2, -2 to -1, -2 to 1, -1 to 2)
-private val KG = listOf(1 to 0, 1 to 1, 0 to 1, -1 to 1, -1 to 0, -1 to -1, 0 to -1, 1 to -1)
-private val DIAG = listOf(1 to 1, -1 to 1, -1 to -1, 1 to -1)
-private val ORTH = listOf(1 to 0, -1 to 0, 0 to 1, 0 to -1)
-
-fun sqName(i: Int): String = "${'a' + i % 8}${i / 8 + 1}"
-fun sqIndex(s: String, o: Int = 0): Int = (s[o] - 'a') + (s[o + 1] - '1') * 8
-
-fun pieceLetter(pieceType: Int): String = when (abs(pieceType)) {
-    KNIGHT -> "N"
-    BISHOP -> "B"
-    ROOK -> "R"
-    QUEEN -> "Q"
-    KING -> "K"
-    else -> ""
-}
-
-class Move(val from: Int, val to: Int, val promo: Int = 0) {
-    fun uci(): String = sqName(from) + sqName(to) + when (promo) {
-        KNIGHT -> "n"
-        BISHOP -> "b"
-        ROOK -> "r"
-        QUEEN -> "q"
-        else -> ""
-    }
-}
+private const val OFF = 99 // sentinel returned for off-board lookups
 
 /** Immutable chess position. Square index = rank * 8 + file (a1 = 0, h8 = 63). */
 class Pos(
@@ -76,25 +41,21 @@ class Pos(
         val s = if (byWhite) 1 else -1
         // A white pawn attacks upward, so it sits one rank below the target.
         if (at(f - 1, r - s) == PAWN * s || at(f + 1, r - s) == PAWN * s) return true
-        for ((df, dr) in KN) if (at(f + df, r + dr) == KNIGHT * s) return true
-        for ((df, dr) in KG) if (at(f + df, r + dr) == KING * s) return true
-        for ((df, dr) in DIAG) {
+        for ((df, dr) in KNIGHT_STEPS) if (at(f + df, r + dr) == KNIGHT * s) return true
+        for ((df, dr) in KING_STEPS) if (at(f + df, r + dr) == KING * s) return true
+        if (attackedByRay(f, r, DIAG_DIRS, BISHOP * s, QUEEN * s)) return true
+        if (attackedByRay(f, r, ORTH_DIRS, ROOK * s, QUEEN * s)) return true
+        return false
+    }
+
+    private fun attackedByRay(f: Int, r: Int, dirs: List<Pair<Int, Int>>, pieceA: Int, pieceB: Int): Boolean {
+        for ((df, dr) in dirs) {
             var x = f + df
             var y = r + dr
             while (true) {
                 val p = at(x, y)
                 if (p == 0) { x += df; y += dr; continue }
-                if (p == BISHOP * s || p == QUEEN * s) return true
-                break
-            }
-        }
-        for ((df, dr) in ORTH) {
-            var x = f + df
-            var y = r + dr
-            while (true) {
-                val p = at(x, y)
-                if (p == 0) { x += df; y += dr; continue }
-                if (p == ROOK * s || p == QUEEN * s) return true
+                if (p == pieceA || p == pieceB) return true
                 break
             }
         }
@@ -163,12 +124,12 @@ class Pos(
                         }
                     }
                 }
-                KNIGHT -> for ((df, dr) in KN) step(out, i, f + df, r + dr, s)
-                BISHOP -> slide(out, i, DIAG, s)
-                ROOK -> slide(out, i, ORTH, s)
-                QUEEN -> { slide(out, i, DIAG, s); slide(out, i, ORTH, s) }
+                KNIGHT -> for ((df, dr) in KNIGHT_STEPS) step(out, i, f + df, r + dr, s)
+                BISHOP -> slide(out, i, DIAG_DIRS, s)
+                ROOK -> slide(out, i, ORTH_DIRS, s)
+                QUEEN -> { slide(out, i, DIAG_DIRS, s); slide(out, i, ORTH_DIRS, s) }
                 KING -> {
-                    for ((df, dr) in KG) step(out, i, f + df, r + dr, s)
+                    for ((df, dr) in KING_STEPS) step(out, i, f + df, r + dr, s)
                     val base = if (white) 0 else 56
                     if (i == base + 4) {
                         val kBit = if (white) 1 else 4
@@ -293,127 +254,32 @@ class Pos(
         }
         return out.joinToString(" ")
     }
-}
 
-/** Geometrically valid premove destination squares for the piece at [from] on [board]. */
-fun premoveTargets(board: IntArray, from: Int, forWhite: Boolean): List<Int> {
-    val p = board[from]
-    if (p == 0 || (p > 0) != forWhite) return emptyList()
-    val f = from % 8
-    val r = from / 8
-    val s = if (forWhite) 1 else -1
-    val out = ArrayList<Int>()
-    fun add(x: Int, y: Int) {
-        if (x in 0..7 && y in 0..7) out.add(y * 8 + x)
-    }
-    fun addRays(dirs: List<Pair<Int, Int>>) {
-        for ((df, dr) in dirs) {
-            var x = f + df
-            var y = r + dr
-            while (x in 0..7 && y in 0..7) {
-                out.add(y * 8 + x)
-                x += df
-                y += dr
+    /** Standard FEN string for this position. */
+    fun fen(fullMoveNumber: Int = 1): String {
+        val placement = (7 downTo 0).joinToString("/") { rank ->
+            val row = StringBuilder()
+            var empty = 0
+            for (file in 0..7) {
+                val piece = b[rank * 8 + file]
+                if (piece == 0) empty++ else {
+                    if (empty > 0) { row.append(empty); empty = 0 }
+                    val c = when (abs(piece)) {
+                        PAWN -> 'p'; KNIGHT -> 'n'; BISHOP -> 'b'; ROOK -> 'r'; QUEEN -> 'q'; else -> 'k'
+                    }
+                    row.append(if (piece > 0) c.uppercaseChar() else c)
+                }
             }
+            if (empty > 0) row.append(empty)
+            row.toString()
         }
-    }
-    when (abs(p)) {
-        PAWN -> {
-            val startRank = if (forWhite) 1 else 6
-            add(f, r + s)
-            if (r == startRank) add(f, r + 2 * s)
-            add(f - 1, r + s)
-            add(f + 1, r + s)
-        }
-        KNIGHT -> for ((df, dr) in KN) add(f + df, r + dr)
-        BISHOP -> addRays(DIAG)
-        ROOK -> addRays(ORTH)
-        QUEEN -> { addRays(DIAG); addRays(ORTH) }
-        KING -> {
-            for ((df, dr) in KG) add(f + df, r + dr)
-            val base = if (forWhite) 0 else 56
-            if (from == base + 4) {
-                if (board[base + 7] == ROOK * s) out.add(base + 6)
-                if (board[base] == ROOK * s) out.add(base + 2)
-            }
-        }
-    }
-    return out.distinct()
-}
-
-/** Apply [m] to a 64-square array for visual premove chaining (no legality checks). */
-fun applyPremoveBoard(board: IntArray, m: Move, forWhite: Boolean): IntArray {
-    val nb = board.copyOf()
-    val p = nb[m.from]
-    if (p == 0) return nb
-    val s = if (forWhite) 1 else -1
-    nb[m.to] = if (abs(p) == PAWN && m.promo != 0) m.promo * s else p
-    nb[m.from] = 0
-    if (abs(p) == KING && abs(m.to - m.from) == 2) {
-        if (m.to > m.from) {
-            nb[m.to - 1] = nb[m.to + 1]
-            nb[m.to + 1] = 0
-        } else {
-            nb[m.to + 1] = nb[m.to - 2]
-            nb[m.to - 2] = 0
-        }
-    }
-    return nb
-}
-
-/** A game in progress: current position, history for repetition, result. */
-class Game {
-    var pos: Pos = Pos.start()
-        private set
-    var last: Move? = null
-        private set
-    var lastSan: String? = null
-        private set
-    var result: String? = null
-        private set
-    private val seen = HashMap<String, Int>()
-
-    init { seen[pos.key()] = 1 }
-
-    fun legalMoves(from: Int): List<Move> = pos.legal().filter { it.from == from }
-
-    fun needsPromotion(from: Int, to: Int): Boolean =
-        pos.legal().any { it.from == from && it.to == to && it.promo != 0 }
-
-    fun find(from: Int, to: Int, promo: Int = 0): Move? =
-        pos.legal().firstOrNull { it.from == from && it.to == to && it.promo == promo }
-
-    fun play(m: Move) {
-        lastSan = pos.san(m)
-        pos = pos.apply(m)
-        last = m
-        val k = pos.key()
-        val n = (seen[k] ?: 0) + 1
-        seen[k] = n
-        val moves = pos.legal()
-        result = when {
-            moves.isEmpty() && pos.inCheck() -> if (pos.white) "Checkmate - Black wins" else "Checkmate - White wins"
-            moves.isEmpty() -> "Draw by stalemate"
-            n >= 3 -> "Draw by repetition"
-            pos.half >= 100 -> "Draw (50-move rule)"
-            pos.insufficient() -> "Draw - insufficient material"
-            else -> null
-        }
-    }
-
-    /** Apply a move received as text like "e2e4" or "e7e8q". */
-    fun playText(s: String): Boolean {
-        if (s.length !in 4..5 || s[0] !in 'a'..'h' || s[1] !in '1'..'8' ||
-            s[2] !in 'a'..'h' || s[3] !in '1'..'8') return false
-        val promo = if (s.length == 5) when (s[4].lowercaseChar()) {
-            'n' -> KNIGHT
-            'b' -> BISHOP
-            'r' -> ROOK
-            'q' -> QUEEN
-            else -> return false
-        } else 0
-        val m = find(sqIndex(s, 0), sqIndex(s, 2), promo) ?: return false
-        play(m)
-        return true
+        val castleStr = buildString {
+            if ((castle and 1) != 0) append('K')
+            if ((castle and 2) != 0) append('Q')
+            if ((castle and 4) != 0) append('k')
+            if ((castle and 8) != 0) append('q')
+        }.ifEmpty { "-" }
+        val epStr = if (ep < 0) "-" else sqName(ep)
+        return "$placement ${if (white) "w" else "b"} $castleStr $epStr $half ${fullMoveNumber.coerceAtLeast(1)}"
     }
 }
