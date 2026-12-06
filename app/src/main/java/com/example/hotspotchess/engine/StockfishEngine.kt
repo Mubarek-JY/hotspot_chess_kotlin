@@ -57,10 +57,22 @@ class StockfishEngine(private val executable: File) {
     }
 
     fun bestMove(fen: String, skill: Int, moveTimeMs: Long, callback: (Result<String>) -> Unit) {
-        runSearch(fen, skill, moveTimeMs, whiteToMove = true) { result ->
+        bestMoveWithEval(fen, skill, whiteToMove = true, moveTimeMs = moveTimeMs) { result ->
+            callback(result.map { it.bestMoveUci })
+        }
+    }
+
+    fun bestMoveWithEval(
+        fen: String,
+        skill: Int,
+        whiteToMove: Boolean,
+        moveTimeMs: Long,
+        callback: (Result<AnalysisResult>) -> Unit
+    ) {
+        runSearch(fen, skill, moveTimeMs, whiteToMove = whiteToMove) { result ->
             callback(result.map { res ->
                 check(res.bestMoveUci.isNotEmpty()) { "Stockfish returned no move" }
-                res.bestMoveUci
+                res
             })
         }
     }

@@ -453,11 +453,11 @@ private fun EvalGraph(
 ) {
     val mono = MonoTheme.colors
     val currentOnSelectPly by rememberUpdatedState(onSelectPly)
-    val bgColor = Color(0xFF1E1E1E)
-    val whiteAreaColor = Color(0xFFEDEDEB)
+    val bgColor = Color(0xFF6E6E6E)
+    val whiteAreaColor = Color(0xFFF2F2F2)
     val lineColor = Color(0xFFFFFFFF)
-    val midLineColor = Color(0x668A8A8A)
-    val cursorColor = if (mono.isDark) Color(0xFFE0E0E0) else Color(0xFF0A0A0A)
+    val midLineColor = Color(0x551A1A1A)
+    val cursorColor = Color(0xFF141414)
     val padPx = with(LocalDensity.current) { 6.dp.toPx() }
 
     fun dispatchX(x: Float, width: Float) {

@@ -35,6 +35,7 @@ class GameSession(
     var unreadChatCount = 0
     var gameSaved = false
     var lastSavedGame: SavedGame? = null
+    var lastEngineWhiteCp: Int? = null
 
     init {
         positionHistory.add(game.pos)

@@ -4,6 +4,7 @@ import android.app.Application
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.hotspotchess.core.AnalysisResult
 import com.example.hotspotchess.core.Move
 import com.example.hotspotchess.core.PAWN
 import com.example.hotspotchess.core.Pos
@@ -13,6 +14,7 @@ import com.example.hotspotchess.core.capturedFromBoard
 import com.example.hotspotchess.core.materialValue
 import com.example.hotspotchess.core.premoveTargets
 import com.example.hotspotchess.data.GameHistoryStore
+import com.example.hotspotchess.engine.HumanThinkTime
 import com.example.hotspotchess.engine.StockfishClient
 import com.example.hotspotchess.game.ChatMessage
 import com.example.hotspotchess.game.GameSession
@@ -104,6 +106,7 @@ class MatchViewModel(app: Application) : AndroidViewModel(app) {
     private var server: Server? = null
     private var engine: StockfishClient? = null
     private var engineGen = 0
+    private var engineThinkJob: Job? = null
     private var ticker: Job? = null
 
     override fun onCleared() {
@@ -230,33 +233,68 @@ class MatchViewModel(app: Application) : AndroidViewModel(app) {
         val client = engine ?: return
         if (!s.againstStockfish || s.over || s.game.pos.white != s.engineWhite || !client.isReady()) return
 
+        engineThinkJob?.cancel()
+        engineThinkJob = null
+
         val gen = engineGen
         val plyBefore = s.moveHistory.size
-        val thinkMs = when (s.engineSkill) {
-            3 -> 200L
-            8 -> 450L
-            14 -> 800L
-            else -> 1200L
-        }
+        val prevPos = if (plyBefore > 0) s.positionHistory.getOrNull(plyBefore - 1) else null
+        val assessment = HumanThinkTime.assessPosition(s.game.pos, s.game.last, prevPos, plyBefore)
+        val remainingMs = if (s.engineWhite) s.clockWhiteMs else s.clockBlackMs
+        val searchMs = HumanThinkTime.searchTimeMs(assessment, s.engineSkill, remainingMs, plyBefore)
+        val searchStartedAt = SystemClock.elapsedRealtime()
         val fen = s.game.pos.fen(plyBefore / 2 + 1)
         _state.value = _state.value.copy(engineThinking = true)
-        client.bestMove(fen, s.engineSkill, thinkMs) { res ->
+
+        client.bestMoveWithEval(fen, s.engineSkill, s.game.pos.white, searchMs) { res ->
             viewModelScope.launch(Dispatchers.Main) {
                 if (gen != engineGen || session !== s || s.over || s.moveHistory.size != plyBefore) return@launch
-                _state.value = _state.value.copy(engineThinking = false)
                 res.fold(
-                    onSuccess = { uci ->
-                        val m = s.game.pos.uciToMove(uci) ?: return@fold
-                        applyMoveInternal(m)
-                        if (!s.over && s.myTurn()) {
-                            processNextPremove()
+                    onSuccess = { analysis ->
+                        val elapsedMs = (SystemClock.elapsedRealtime() - searchStartedAt).coerceAtLeast(0L)
+                        val targetMs = HumanThinkTime.targetThinkMs(
+                            assessment = assessment,
+                            analysis = analysis,
+                            prevEngineWhiteCp = s.lastEngineWhiteCp,
+                            engineIsWhite = s.engineWhite,
+                            skill = s.engineSkill,
+                            baseTimeMs = s.baseTimeMs,
+                            remainingMs = remainingMs,
+                            ply = plyBefore
+                        )
+                        val remainingPauseMs = (targetMs - elapsedMs).coerceAtLeast(0L)
+                        if (remainingPauseMs > 0L) {
+                            engineThinkJob = viewModelScope.launch(Dispatchers.Main) {
+                                delay(remainingPauseMs)
+                                completeEngineMove(s, gen, plyBefore, analysis)
+                            }
+                        } else {
+                            completeEngineMove(s, gen, plyBefore, analysis)
                         }
                     },
                     onFailure = { err ->
+                        _state.value = _state.value.copy(engineThinking = false)
                         if (!s.over) finishGame("Engine stopped: ${err.message}", "Error")
                     }
                 )
             }
+        }
+    }
+
+    private fun completeEngineMove(
+        s: GameSession,
+        gen: Int,
+        plyBefore: Int,
+        analysis: AnalysisResult
+    ) {
+        if (gen != engineGen || session !== s || s.over || s.moveHistory.size != plyBefore) return
+        engineThinkJob = null
+        _state.value = _state.value.copy(engineThinking = false)
+        HumanThinkTime.whiteScoreCp(analysis)?.let { s.lastEngineWhiteCp = it }
+        val move = s.game.pos.uciToMove(analysis.bestMoveUci) ?: return
+        applyMoveInternal(move)
+        if (!s.over && s.myTurn()) {
+            processNextPremove()
         }
     }
 
@@ -406,6 +444,8 @@ class MatchViewModel(app: Application) : AndroidViewModel(app) {
         s.opponentDrawOfferPending = false
         ticker?.cancel()
         ticker = null
+        engineThinkJob?.cancel()
+        engineThinkJob = null
         engine?.cancelSearch()
         s.viewedPly = s.positionHistory.lastIndex
 
@@ -454,6 +494,8 @@ class MatchViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun stopStockfish() {
         engineGen++
+        engineThinkJob?.cancel()
+        engineThinkJob = null
         engine?.close()
         engine = null
     }

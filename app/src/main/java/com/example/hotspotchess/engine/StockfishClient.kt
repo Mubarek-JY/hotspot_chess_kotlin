@@ -33,6 +33,16 @@ class StockfishClient(context: Context) {
     fun bestMove(fen: String, skill: Int, moveTimeMs: Long, callback: (Result<String>) -> Unit) =
         engine.bestMove(fen, skill, moveTimeMs) { res -> main.post { if (!closed) callback(res) } }
 
+    fun bestMoveWithEval(
+        fen: String,
+        skill: Int,
+        whiteToMove: Boolean,
+        moveTimeMs: Long,
+        callback: (Result<AnalysisResult>) -> Unit
+    ) = engine.bestMoveWithEval(fen, skill, whiteToMove, moveTimeMs) { res ->
+        main.post { if (!closed) callback(res) }
+    }
+
     fun analyze(
         fen: String,
         whiteToMove: Boolean,
