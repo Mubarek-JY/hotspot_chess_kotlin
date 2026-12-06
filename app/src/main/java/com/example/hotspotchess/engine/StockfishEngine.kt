@@ -34,7 +34,10 @@ class StockfishEngine(private val executable: File) {
         queue.clear()
         Thread {
             try {
-                while (!closed.get()) queue.offer(reader.readLine()?.trim() ?: break)
+                while (!closed.get()) {
+                    val line = reader.readLine()?.trim() ?: break
+                    queue.offer(line)
+                }
             } catch (_: Exception) {}
         }.apply { name = "stockfish-output"; isDaemon = true; start() }
         send("uci")
@@ -116,10 +119,7 @@ class StockfishEngine(private val executable: File) {
 
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds)
         while (true) {
-            check(!closed.get()) { "Stockfish closed" }
-            val remaining = deadline - System.nanoTime()
-            check(remaining > 0) { "Stockfish timed out" }
-            val line = queue.poll(remaining, TimeUnit.NANOSECONDS) ?: error("Stockfish stopped")
+            val line = pollLine(deadline)
             if (line.startsWith("info string CRITICAL ERROR")) error(line)
             if (line.startsWith("info ")) {
                 parseInfoLine(line, whiteToMove)?.let { info ->
@@ -203,12 +203,28 @@ class StockfishEngine(private val executable: File) {
     private fun awaitMatching(seconds: Long, predicate: (String) -> Boolean): String {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds)
         while (true) {
-            check(!closed.get()) { "Stockfish closed" }
-            val remaining = deadline - System.nanoTime()
-            check(remaining > 0) { "Stockfish timed out" }
-            val line = queue.poll(remaining, TimeUnit.NANOSECONDS) ?: error("Stockfish stopped")
+            val line = pollLine(deadline)
             if (predicate(line)) return line
             if (line.startsWith("info string CRITICAL ERROR")) error(line)
+        }
+    }
+
+    /**
+     * Waits for the next output line, failing quickly when the engine process dies.
+     * Without the liveness check a crashed binary would only surface as a 15 second timeout.
+     */
+    private fun pollLine(deadline: Long): String {
+        while (true) {
+            check(!closed.get()) { "Stockfish closed" }
+            val proc = process
+            check(proc?.isAlive == true) {
+                val code = proc?.let { runCatching { it.exitValue() }.getOrNull() }
+                if (code != null) "Stockfish stopped unexpectedly (exit $code)" else "Stockfish stopped unexpectedly"
+            }
+            val remaining = deadline - System.nanoTime()
+            check(remaining > 0) { "Stockfish timed out" }
+            val wait = minOf(remaining, TimeUnit.MILLISECONDS.toNanos(200))
+            queue.poll(wait, TimeUnit.NANOSECONDS)?.let { return it }
         }
     }
 

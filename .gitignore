@@ -11,3 +11,7 @@
 *.apk
 *.ap_
 *.aab
+
+# Prebuilt x86_64 Stockfish for emulator testing (see tools/build-stockfish-x86_64.sh)
+/app/src/debug/jniLibs/x86_64/
+/.stockfish-build/

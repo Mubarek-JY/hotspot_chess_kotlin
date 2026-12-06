@@ -116,12 +116,31 @@ class Game {
     }
 
     /** Captured pieces missing from the board for the given side ([whitePieces] = true for captured White pieces). */
-    fun capturedByOpponent(whitePieces: Boolean): List<Int> {
-        val sign = if (whitePieces) 1 else -1
-        val expected = listOf(QUEEN to 1, ROOK to 2, BISHOP to 2, KNIGHT to 2, PAWN to 8)
-        val counts = pos.b.filter { it * sign > 0 }.groupingBy { abs(it) }.eachCount()
-        return expected.flatMap { (piece, total) ->
-            List((total - (counts[piece] ?: 0)).coerceIn(0, total)) { piece }
+    fun capturedByOpponent(whitePieces: Boolean): List<Int> =
+        capturedFromBoard(pos.b, whitePieces)
+}
+
+/** Piece types missing from [board] for the given side ([whitePieces] = true for White pieces). */
+fun capturedFromBoard(board: IntArray, whitePieces: Boolean): List<Int> {
+    val sign = if (whitePieces) 1 else -1
+    val expected = listOf(QUEEN to 1, ROOK to 2, BISHOP to 2, KNIGHT to 2, PAWN to 8)
+    val counts = board.filter { it * sign > 0 }.groupingBy { abs(it) }.eachCount()
+    return expected.flatMap { (piece, total) ->
+        List((total - (counts[piece] ?: 0)).coerceIn(0, total)) { piece }
+    }
+}
+
+/** Standard material value sum for a list of captured piece types. */
+fun materialValue(pieces: List<Int>): Int {
+    var total = 0
+    for (pieceType in pieces) {
+        total += when (abs(pieceType)) {
+            PAWN -> 1
+            KNIGHT, BISHOP -> 3
+            ROOK -> 5
+            QUEEN -> 9
+            else -> 0
         }
     }
+    return total
 }

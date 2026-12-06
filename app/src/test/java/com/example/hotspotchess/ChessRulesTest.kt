@@ -5,6 +5,10 @@ import com.example.hotspotchess.core.Move
 import com.example.hotspotchess.core.PAWN
 import com.example.hotspotchess.core.Pos
 import com.example.hotspotchess.core.QUEEN
+import com.example.hotspotchess.core.ROOK
+import com.example.hotspotchess.core.applyPremoveBoard
+import com.example.hotspotchess.core.capturedFromBoard
+import com.example.hotspotchess.core.materialValue
 import com.example.hotspotchess.core.premoveTargets
 import com.example.hotspotchess.core.sqIndex
 import org.junit.Assert.assertEquals
@@ -74,5 +78,34 @@ class ChessRulesTest {
         assertNotNull(game.find(sqIndex("e2"), sqIndex("e4")))
         assertFalse(game.needsPromotion(sqIndex("e2"), sqIndex("e4")))
         assertEquals("e7e8q", Move(sqIndex("e7"), sqIndex("e8"), QUEEN).uci())
+    }
+
+    @Test
+    fun premovePreviewBoardMovesPieceAndCastlingRook() {
+        val start = Pos.start().b
+        val afterPawn = applyPremoveBoard(start, Move(sqIndex("e2"), sqIndex("e4")), forWhite = true)
+        assertEquals(0, afterPawn[sqIndex("e2")])
+        assertEquals(PAWN, afterPawn[sqIndex("e4")])
+
+        val castleBoard = Pos.start().b.copyOf()
+        castleBoard[sqIndex("f1")] = 0
+        castleBoard[sqIndex("g1")] = 0
+        val afterCastle = applyPremoveBoard(castleBoard, Move(sqIndex("e1"), sqIndex("g1")), forWhite = true)
+        assertEquals(0, afterCastle[sqIndex("h1")])
+        assertEquals(ROOK, afterCastle[sqIndex("f1")])
+    }
+
+    @Test
+    fun capturedPiecesAndMaterialValueMatchMissingMaterial() {
+        val game = Game()
+        for (uci in listOf("e2e4", "d7d5", "e4d5", "d8d5")) {
+            assertTrue(game.playText(uci))
+        }
+        val missingWhite = capturedFromBoard(game.pos.b, whitePieces = true)
+        val missingBlack = capturedFromBoard(game.pos.b, whitePieces = false)
+        assertEquals(listOf(PAWN), missingWhite)
+        assertEquals(listOf(PAWN), missingBlack)
+        assertEquals(1, materialValue(missingWhite))
+        assertEquals(1, materialValue(missingBlack))
     }
 }

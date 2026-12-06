@@ -2,8 +2,12 @@ package com.example.hotspotchess
 
 import com.example.hotspotchess.core.AnalysisResult
 import com.example.hotspotchess.core.EvalMath
+import com.example.hotspotchess.core.Game
 import com.example.hotspotchess.core.MoveQuality
 import com.example.hotspotchess.core.Pgn
+import com.example.hotspotchess.data.SavedGame
+import com.example.hotspotchess.ui.formatClockMs
+import com.example.hotspotchess.ui.outcomeLabel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -65,5 +69,33 @@ class PgnAndEvalTest {
         val quality = EvalMath.classifyMove(prev, blunderCurr, "f2f3", whiteMoved = true)
         assertEquals(MoveQuality.BLUNDER, quality)
         assertEquals("??", quality.badge)
+    }
+
+    @Test
+    fun terminalEvalAndFormattingHelpersWork() {
+        val game = Game()
+        for (uci in listOf("e2e4", "e7e5", "d1h5", "b8c6", "f1c4", "g8f6", "h5f7")) {
+            assertTrue(game.playText(uci))
+        }
+        val term = EvalMath.terminalEval(game.pos)
+        assertNotNull(term)
+        assertEquals(true, term!!.terminalWinnerWhite)
+        assertEquals("1-0", EvalMath.formatEval(term))
+        assertEquals(1f, EvalMath.whiteWinProb(term), 0.0001f)
+
+        assertEquals("5:00", formatClockMs(300_000L))
+        assertEquals("0:01", formatClockMs(1L))
+        assertEquals("0:00", formatClockMs(0L))
+
+        val savedWin = SavedGame(1L, 0L, "Friend", true, "Checkmate - White wins", emptyList(), emptyList(), 300_000L)
+        val savedLoss = savedWin.copy(youWhite = false)
+        val savedDraw = savedWin.copy(result = "Draw by stalemate")
+        val savedDisc = savedWin.copy(result = "Connection lost")
+        val savedErr = savedWin.copy(result = "Engine unavailable (Stockfish stopped)")
+        assertEquals("Win", savedWin.outcomeLabel())
+        assertEquals("Loss", savedLoss.outcomeLabel())
+        assertEquals("Draw", savedDraw.outcomeLabel())
+        assertEquals("Disconnected", savedDisc.outcomeLabel())
+        assertEquals("Aborted", savedErr.outcomeLabel())
     }
 }

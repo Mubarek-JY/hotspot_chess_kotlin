@@ -1,0 +1,780 @@
+package com.example.hotspotchess.ui.match
+
+import android.app.Application
+import android.os.SystemClock
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.hotspotchess.core.Move
+import com.example.hotspotchess.core.PAWN
+import com.example.hotspotchess.core.Pos
+import com.example.hotspotchess.core.QUEEN
+import com.example.hotspotchess.core.applyPremoveBoard
+import com.example.hotspotchess.core.capturedFromBoard
+import com.example.hotspotchess.core.materialValue
+import com.example.hotspotchess.core.premoveTargets
+import com.example.hotspotchess.data.GameHistoryStore
+import com.example.hotspotchess.engine.StockfishClient
+import com.example.hotspotchess.game.ChatMessage
+import com.example.hotspotchess.game.GameSession
+import com.example.hotspotchess.net.Connection
+import com.example.hotspotchess.net.GameProtocol
+import com.example.hotspotchess.net.NetMsg
+import com.example.hotspotchess.net.NetworkDiscovery
+import com.example.hotspotchess.net.QrHelper
+import com.example.hotspotchess.net.Server
+import com.example.hotspotchess.net.connectTo
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+
+data class PromotionPrompt(val from: Int, val to: Int)
+
+private val START_BOARD = Pos.start().b.toList()
+
+/**
+ * Everything the game screen needs to draw one frame of the current match.
+ * Immutable on purpose: the ViewModel swaps in a fresh copy after every event.
+ */
+data class MatchState(
+    val started: Boolean = false,
+    val board: List<Int> = START_BOARD,
+    val whiteToMove: Boolean = true,
+    val iAmWhite: Boolean = true,
+    val againstStockfish: Boolean = false,
+    val whiteMs: Long = 0L,
+    val blackMs: Long = 0L,
+    val moveHistory: List<String> = emptyList(),
+    val viewedPly: Int = 0,
+    val lastPly: Int = 0,
+    val lastMove: Move? = null,
+    val checkSquare: Int = -1,
+    val over: Boolean = false,
+    val result: String? = null,
+    val overTitle: String? = null,
+    val canMove: Boolean = false,
+    val flipped: Boolean = false,
+    val promotion: PromotionPrompt? = null,
+    val premoves: List<Move> = emptyList(),
+    val premoveSquares: Set<Int> = emptySet(),
+    val capturedWhitePieces: List<Int> = emptyList(),
+    val capturedBlackPieces: List<Int> = emptyList(),
+    val whiteMaterialLead: Int = 0,
+    val blackMaterialLead: Int = 0,
+    val drawSent: Boolean = false,
+    val drawIncoming: Boolean = false,
+    val rematchSent: Boolean = false,
+    val rematchIncoming: Boolean = false,
+    val rematchDeclined: Boolean = false,
+    val peerDisconnected: Boolean = false,
+    val savedGameId: Long? = null,
+    val engineThinking: Boolean = false,
+    val opponentName: String = "Friend",
+    val hosting: Boolean = false,
+    val connecting: Boolean = false,
+    val lobbyConnected: Boolean = false,
+    val lobbyIp: String = "",
+    val lobbyError: String? = null,
+    val chat: List<ChatMessage> = emptyList(),
+    val unreadChat: Int = 0
+) {
+    val bottomIsWhite: Boolean get() = !flipped
+    val canPremove: Boolean get() = started && !over && !canMove && viewedPly == lastPly
+}
+
+/**
+ * Owns the active match: local friend games over TCP, Stockfish games, clocks,
+ * premoves, draw/resign/rematch, chat, and history saving.
+ *
+ * All mutation happens on the main thread. Network and engine callbacks are
+ * marshalled here with [viewModelScope] before touching the session.
+ */
+class MatchViewModel(app: Application) : AndroidViewModel(app) {
+
+    private val _state = MutableStateFlow(MatchState())
+    val state: StateFlow<MatchState> = _state.asStateFlow()
+
+    private var session: GameSession? = null
+    private var conn: Connection? = null
+    private var server: Server? = null
+    private var engine: StockfishClient? = null
+    private var engineGen = 0
+    private var ticker: Job? = null
+
+    override fun onCleared() {
+        stopAll()
+        super.onCleared()
+    }
+
+    // region Friend lobby
+
+    fun host(baseTimeMs: Long, hostWhite: Boolean) {
+        stopAll()
+        val ip = resolveHostIp()
+        _state.value = MatchState(hosting = true, lobbyIp = ip)
+
+        val srv = Server()
+        server = srv
+        srv.start(
+            onConn = { c ->
+                viewModelScope.launch(Dispatchers.Main) {
+                    if (server !== srv) {
+                        c.close()
+                        return@launch
+                    }
+                    server = null
+                    conn = c
+                    c.listen(
+                        onLine = { line -> viewModelScope.launch(Dispatchers.Main) { onNetLine(line) } },
+                        onClose = { viewModelScope.launch(Dispatchers.Main) { onNetDisconnected() } }
+                    )
+                    c.send(GameProtocol.encode(NetMsg.Start(white = !hostWhite, baseTimeMs = baseTimeMs)))
+                    startFriendMatch(hostWhite, baseTimeMs)
+                }
+            },
+            onError = { err ->
+                viewModelScope.launch(Dispatchers.Main) {
+                    if (server === srv) {
+                        server = null
+                        _state.value = _state.value.copy(hosting = false, lobbyError = err)
+                    }
+                }
+            }
+        )
+    }
+
+    fun refreshLobbyIp() {
+        if (!_state.value.hosting) return
+        _state.value = _state.value.copy(lobbyIp = resolveHostIp())
+    }
+
+    private fun resolveHostIp(): String =
+        NetworkDiscovery.localIps().firstOrNull { QrHelper.isValidIpv4(it) }.orEmpty()
+
+    fun join(ip: String) {
+        stopAll()
+        val target = ip.trim()
+        _state.value = MatchState(connecting = true, lobbyIp = target)
+        NetworkDiscovery.bindToWifi(getApplication())
+
+        connectTo(
+            ip = target,
+            onOk = { c ->
+                viewModelScope.launch(Dispatchers.Main) {
+                    if (!_state.value.connecting) {
+                        c.close()
+                        return@launch
+                    }
+                    conn = c
+                    c.listen(
+                        onLine = { line -> viewModelScope.launch(Dispatchers.Main) { onNetLine(line) } },
+                        onClose = { viewModelScope.launch(Dispatchers.Main) { onNetDisconnected() } }
+                    )
+                    _state.value = _state.value.copy(lobbyConnected = true)
+                }
+            },
+            onError = { err ->
+                viewModelScope.launch(Dispatchers.Main) {
+                    if (_state.value.connecting) {
+                        _state.value = _state.value.copy(
+                            connecting = false,
+                            lobbyConnected = false,
+                            lobbyError = err
+                        )
+                    }
+                }
+            }
+        )
+    }
+
+    fun cancelLobby() {
+        stopAll()
+    }
+
+    // endregion
+
+    // region Stockfish
+
+    fun startStockfish(skill: Int, playerWhite: Boolean, baseTimeMs: Long) {
+        stopAll()
+        val newSession = GameSession(
+            againstStockfish = true,
+            iAmWhite = playerWhite,
+            baseTimeMs = baseTimeMs,
+            engineSkill = skill
+        )
+        beginSession(newSession)
+
+        val gen = ++engineGen
+        val client = StockfishClient(getApplication())
+        engine = client
+        client.connect(
+            onReady = {
+                if (gen != engineGen || session !== newSession) return@connect
+                maybeTriggerEngineMove()
+            },
+            onError = { err ->
+                if (gen != engineGen || session !== newSession) return@connect
+                finishGame("Engine unavailable ($err)", "Error")
+            }
+        )
+    }
+
+    private fun maybeTriggerEngineMove() {
+        val s = session ?: return
+        val client = engine ?: return
+        if (!s.againstStockfish || s.over || s.game.pos.white != s.engineWhite || !client.isReady()) return
+
+        val gen = engineGen
+        val plyBefore = s.moveHistory.size
+        val thinkMs = when (s.engineSkill) {
+            3 -> 200L
+            8 -> 450L
+            14 -> 800L
+            else -> 1200L
+        }
+        val fen = s.game.pos.fen(plyBefore / 2 + 1)
+        _state.value = _state.value.copy(engineThinking = true)
+        client.bestMove(fen, s.engineSkill, thinkMs) { res ->
+            viewModelScope.launch(Dispatchers.Main) {
+                if (gen != engineGen || session !== s || s.over || s.moveHistory.size != plyBefore) return@launch
+                _state.value = _state.value.copy(engineThinking = false)
+                res.fold(
+                    onSuccess = { uci ->
+                        val m = s.game.pos.uciToMove(uci) ?: return@fold
+                        applyMoveInternal(m)
+                        if (!s.over && s.myTurn()) {
+                            processNextPremove()
+                        }
+                    },
+                    onFailure = { err ->
+                        if (!s.over) finishGame("Engine stopped: ${err.message}", "Error")
+                    }
+                )
+            }
+        }
+    }
+
+    // endregion
+
+    // region Move input & premoves
+
+    fun legalTargets(from: Int): List<Int> {
+        val s = session ?: return emptyList()
+        if (s.over || !s.myTurn() || s.viewedPly != s.positionHistory.lastIndex) return emptyList()
+        return s.game.legalMoves(from).map { it.to }.distinct()
+    }
+
+    fun premoveTargets(from: Int): List<Int> {
+        val s = session ?: return emptyList()
+        if (s.over || s.myTurn() || s.viewedPly != s.positionHistory.lastIndex) return emptyList()
+        val board = previewBoard(s, s.game.pos.b)
+        return premoveTargets(board, from, s.iAmWhite)
+    }
+
+    fun playMove(from: Int, to: Int) {
+        val s = session ?: return
+        if (s.over || !s.myTurn() || s.viewedPly != s.positionHistory.lastIndex) return
+        if (s.game.needsPromotion(from, to)) {
+            _state.value = _state.value.copy(promotion = PromotionPrompt(from, to))
+            return
+        }
+        val move = s.game.find(from, to) ?: return
+        applyMoveInternal(move)
+    }
+
+    fun queuePremove(from: Int, to: Int) {
+        val s = session ?: return
+        if (s.over || s.myTurn() || s.viewedPly != s.positionHistory.lastIndex) return
+        val board = previewBoard(s, s.game.pos.b)
+        val piece = board.getOrNull(from) ?: 0
+        if (piece == 0 || (piece > 0) != s.iAmWhite) return
+        if (to !in premoveTargets(board, from, s.iAmWhite)) return
+        val promoRank = if (s.iAmWhite) 7 else 0
+        val promo = if (abs(piece) == PAWN && to / 8 == promoRank) QUEEN else 0
+        s.pendingPremoves.add(Move(from, to, promo))
+        refresh(rebuildBoard = true, liveClocks = true)
+    }
+
+    fun clearPremoves() {
+        val s = session ?: return
+        if (s.pendingPremoves.isEmpty()) return
+        s.pendingPremoves.clear()
+        refresh(rebuildBoard = true, liveClocks = true)
+    }
+
+    private fun processNextPremove() {
+        val s = session ?: return
+        if (s.over || !s.myTurn() || s.pendingPremoves.isEmpty()) return
+        val next = s.pendingPremoves.removeAt(0)
+        val legal = s.game.find(next.from, next.to, next.promo)
+            ?: if (s.game.needsPromotion(next.from, next.to)) s.game.find(next.from, next.to, QUEEN) else null
+        if (legal == null) {
+            s.pendingPremoves.clear()
+            refresh()
+            return
+        }
+        applyMoveInternal(legal)
+    }
+
+    fun confirmPromotion(pieceType: Int) {
+        val s = session ?: return
+        val prompt = _state.value.promotion ?: return
+        val move = s.game.find(prompt.from, prompt.to, pieceType)
+            ?: s.game.find(prompt.from, prompt.to, QUEEN)
+        _state.value = _state.value.copy(promotion = null)
+        if (move != null) applyMoveInternal(move)
+    }
+
+    fun cancelPromotion() {
+        _state.value = _state.value.copy(promotion = null)
+        refresh(rebuildBoard = false)
+    }
+
+    private fun applyMoveInternal(move: Move) {
+        val s = session ?: return
+        if (s.over) return
+        commitClockElapsed(s)
+        s.game.play(move)
+        s.recordMove(move)
+        s.clockAnchor = SystemClock.elapsedRealtime()
+
+        if (!s.againstStockfish) {
+            conn?.send(GameProtocol.encode(NetMsg.MoveMsg(move.uci(), s.clockWhiteMs, s.clockBlackMs)))
+        }
+
+        val result = s.game.result
+        if (result != null) {
+            finishGame(result, titleForResult(result, s.iAmWhite))
+            return
+        }
+        refresh()
+        if (s.againstStockfish) maybeTriggerEngineMove()
+    }
+
+    fun viewPly(ply: Int) {
+        val s = session ?: return
+        s.viewedPly = ply.coerceIn(0, s.positionHistory.lastIndex)
+        refresh(rebuildBoard = true, liveClocks = true)
+    }
+
+    fun flip() {
+        _state.value = _state.value.copy(flipped = !_state.value.flipped)
+    }
+
+    // endregion
+
+    // region Match lifecycle
+
+    private fun startFriendMatch(white: Boolean, baseTimeMs: Long) {
+        stopStockfish()
+        val newSession = GameSession(
+            againstStockfish = false,
+            iAmWhite = white,
+            baseTimeMs = baseTimeMs
+        )
+        beginSession(newSession)
+    }
+
+    private fun beginSession(newSession: GameSession) {
+        session = newSession
+        newSession.clockAnchor = 0L
+        _state.value = MatchState(
+            started = true,
+            iAmWhite = newSession.iAmWhite,
+            againstStockfish = newSession.againstStockfish,
+            whiteMs = newSession.clockWhiteMs,
+            blackMs = newSession.clockBlackMs,
+            flipped = !newSession.iAmWhite,
+            opponentName = if (newSession.againstStockfish) "Stockfish (${newSession.stockfishLevelName()})" else "Friend"
+        )
+        refresh(rebuildBoard = true)
+        startTicker()
+    }
+
+    private fun finishGame(resultMessage: String, dialogTitle: String) {
+        val s = session ?: return
+        if (s.over) return
+        s.over = true
+        s.pendingPremoves.clear()
+        s.myDrawOfferPending = false
+        s.opponentDrawOfferPending = false
+        ticker?.cancel()
+        ticker = null
+        engine?.cancelSearch()
+        s.viewedPly = s.positionHistory.lastIndex
+
+        val saved = if (!s.gameSaved && s.moveHistory.isNotEmpty()) {
+            s.gameSaved = true
+            s.toSavedGame(resultMessage).also {
+                s.lastSavedGame = it
+                GameHistoryStore.save(getApplication(), it)
+            }
+        } else {
+            s.lastSavedGame
+        }
+
+        _state.value = _state.value.copy(
+            over = true,
+            result = resultMessage,
+            overTitle = dialogTitle,
+            engineThinking = false,
+            canMove = false,
+            promotion = null,
+            drawSent = false,
+            drawIncoming = false,
+            premoves = emptyList(),
+            premoveSquares = emptySet(),
+            savedGameId = saved?.id
+        )
+        refresh(rebuildBoard = true, liveClocks = false)
+    }
+
+    fun leaveMatch() {
+        stopAll()
+    }
+
+    private fun stopAll() {
+        ticker?.cancel()
+        ticker = null
+        server?.stop()
+        server = null
+        conn?.close()
+        conn = null
+        NetworkDiscovery.clearNetworkBinding(getApplication())
+        stopStockfish()
+        session = null
+        _state.value = MatchState()
+    }
+
+    private fun stopStockfish() {
+        engineGen++
+        engine?.close()
+        engine = null
+    }
+
+    private fun startTicker() {
+        ticker?.cancel()
+        ticker = viewModelScope.launch {
+            while (isActive) {
+                delay(200)
+                val s = session ?: break
+                if (s.over) break
+                updateLiveClocks(s)
+            }
+        }
+    }
+
+    private fun updateLiveClocks(s: GameSession) {
+        if (s.over || s.moveHistory.isEmpty() || s.clockAnchor <= 0L) return
+        val now = SystemClock.elapsedRealtime()
+        val elapsed = (now - s.clockAnchor).coerceAtLeast(0L)
+        val liveWhite = if (s.game.pos.white) (s.clockWhiteMs - elapsed).coerceAtLeast(0L) else s.clockWhiteMs
+        val liveBlack = if (!s.game.pos.white) (s.clockBlackMs - elapsed).coerceAtLeast(0L) else s.clockBlackMs
+
+        _state.value = _state.value.copy(whiteMs = liveWhite, blackMs = liveBlack)
+
+        if (liveWhite == 0L && s.game.pos.white) {
+            s.clockWhiteMs = 0L
+            onSideFlagged(whiteFlagged = true)
+        } else if (liveBlack == 0L && !s.game.pos.white) {
+            s.clockBlackMs = 0L
+            onSideFlagged(whiteFlagged = false)
+        }
+    }
+
+    private fun commitClockElapsed(s: GameSession) {
+        val now = SystemClock.elapsedRealtime()
+        if (s.moveHistory.isEmpty() || s.clockAnchor <= 0L) {
+            s.clockAnchor = now
+            return
+        }
+        val elapsed = (now - s.clockAnchor).coerceAtLeast(0L)
+        if (s.game.pos.white) {
+            s.clockWhiteMs = (s.clockWhiteMs - elapsed).coerceAtLeast(0L)
+        } else {
+            s.clockBlackMs = (s.clockBlackMs - elapsed).coerceAtLeast(0L)
+        }
+        s.clockAnchor = now
+    }
+
+    private fun onSideFlagged(whiteFlagged: Boolean) {
+        val s = session ?: return
+        if (s.over) return
+        if (!s.againstStockfish && whiteFlagged == s.iAmWhite) {
+            conn?.send(GameProtocol.encode(NetMsg.Flag(whiteFlagged)))
+        }
+        val resultMsg = if (whiteFlagged) "Time out - Black wins" else "Time out - White wins"
+        val won = whiteFlagged != s.iAmWhite
+        finishGame(resultMsg, if (won) "You win!" else "Time out")
+    }
+
+    // endregion
+
+    // region Networking
+
+    private fun onNetLine(line: String) {
+        val msg = GameProtocol.parse(line) ?: return
+        val s = session
+        when (msg) {
+            is NetMsg.Start -> {
+                _state.value = _state.value.copy(
+                    connecting = false,
+                    hosting = false,
+                    lobbyConnected = false
+                )
+                startFriendMatch(msg.white, msg.baseTimeMs)
+            }
+
+            is NetMsg.MoveMsg -> {
+                if (s == null || s.over) return
+                val move = s.game.pos.uciToMove(msg.uci) ?: return
+                if (msg.whiteMs == null || msg.blackMs == null) {
+                    commitClockElapsed(s)
+                }
+                s.game.play(move)
+                s.recordMove(move)
+                if (msg.whiteMs != null && msg.blackMs != null) {
+                    s.clockWhiteMs = msg.whiteMs
+                    s.clockBlackMs = msg.blackMs
+                }
+                s.clockAnchor = SystemClock.elapsedRealtime()
+                val res = s.game.result
+                if (res != null) {
+                    finishGame(res, titleForResult(res, s.iAmWhite))
+                } else {
+                    refresh()
+                    processNextPremove()
+                }
+            }
+
+            is NetMsg.Flag -> {
+                if (s == null || s.over) return
+                if (msg.whiteFlagged) s.clockWhiteMs = 0L else s.clockBlackMs = 0L
+                val resultMsg = if (msg.whiteFlagged) "Time out - Black wins" else "Time out - White wins"
+                val won = msg.whiteFlagged != s.iAmWhite
+                finishGame(resultMsg, if (won) "You win!" else "Time out")
+            }
+
+            NetMsg.Resign -> {
+                if (s == null || s.over) return
+                val resultMsg = if (s.iAmWhite) "Resignation - White wins" else "Resignation - Black wins"
+                finishGame(resultMsg, "Opponent resigned")
+            }
+
+            NetMsg.Draw -> {
+                if (s == null || s.over) return
+                s.opponentDrawOfferPending = true
+                _state.value = _state.value.copy(drawIncoming = true)
+            }
+
+            NetMsg.Accept -> {
+                if (s == null || s.over) return
+                s.myDrawOfferPending = false
+                finishGame("Draw by agreement", "Draw")
+            }
+
+            NetMsg.Decline -> {
+                s?.myDrawOfferPending = false
+                _state.value = _state.value.copy(drawSent = false)
+            }
+
+            is NetMsg.Chat -> {
+                if (s == null || s.againstStockfish) return
+                s.chatMessages.add(ChatMessage(fromMe = false, text = msg.text, timestampMs = System.currentTimeMillis()))
+                _state.value = _state.value.copy(
+                    chat = s.chatMessages.toList(),
+                    unreadChat = _state.value.unreadChat + 1
+                )
+            }
+
+            NetMsg.Rematch -> {
+                if (s == null || !s.over) return
+                _state.value = _state.value.copy(rematchIncoming = true)
+            }
+
+            NetMsg.RematchAccept -> {
+                if (s == null || !s.over) return
+                startFriendMatch(!s.iAmWhite, s.baseTimeMs)
+            }
+
+            NetMsg.RematchDecline -> {
+                _state.value = _state.value.copy(rematchSent = false, rematchDeclined = true)
+            }
+        }
+    }
+
+    private fun onNetDisconnected() {
+        val s = session
+        if (s != null && !s.over) {
+            finishGame("Connection lost", "Disconnected")
+            _state.value = _state.value.copy(peerDisconnected = true)
+        } else if (s != null && s.over) {
+            _state.value = _state.value.copy(
+                peerDisconnected = true,
+                rematchSent = false,
+                rematchIncoming = false
+            )
+        } else if (_state.value.hosting || _state.value.connecting) {
+            _state.value = _state.value.copy(
+                hosting = false,
+                connecting = false,
+                lobbyConnected = false,
+                lobbyError = "Connection closed"
+            )
+        }
+    }
+
+    // endregion
+
+    // region In-match actions
+
+    fun offerDraw() {
+        val s = session ?: return
+        if (s.over || s.againstStockfish || s.myDrawOfferPending) return
+        s.myDrawOfferPending = true
+        conn?.send(GameProtocol.encode(NetMsg.Draw))
+        _state.value = _state.value.copy(drawSent = true)
+    }
+
+    fun respondDraw(accept: Boolean) {
+        val s = session ?: return
+        s.opponentDrawOfferPending = false
+        conn?.send(GameProtocol.encode(if (accept) NetMsg.Accept else NetMsg.Decline))
+        _state.value = _state.value.copy(drawIncoming = false)
+        if (accept) finishGame("Draw by agreement", "Draw")
+    }
+
+    fun resign() {
+        val s = session ?: return
+        if (s.over) return
+        if (!s.againstStockfish) conn?.send(GameProtocol.encode(NetMsg.Resign))
+        val resultMsg = if (s.iAmWhite) "Resignation - Black wins" else "Resignation - White wins"
+        finishGame(resultMsg, "You resigned")
+    }
+
+    fun requestRematch() {
+        val s = session ?: return
+        if (!s.over) return
+        if (s.againstStockfish) {
+            startStockfish(s.engineSkill, !s.iAmWhite, s.baseTimeMs)
+        } else {
+            if (_state.value.peerDisconnected) return
+            conn?.send(GameProtocol.encode(NetMsg.Rematch))
+            _state.value = _state.value.copy(rematchSent = true, rematchDeclined = false)
+        }
+    }
+
+    fun respondRematch(accept: Boolean) {
+        val s = session ?: return
+        if (!s.over) return
+        _state.value = _state.value.copy(rematchIncoming = false)
+        if (accept) {
+            if (_state.value.peerDisconnected) return
+            conn?.send(GameProtocol.encode(NetMsg.RematchAccept))
+            startFriendMatch(!s.iAmWhite, s.baseTimeMs)
+        } else {
+            conn?.send(GameProtocol.encode(NetMsg.RematchDecline))
+        }
+    }
+
+    fun sendChat(text: String) {
+        val s = session ?: return
+        val body = text.trim()
+        if (body.isEmpty() || s.againstStockfish || _state.value.peerDisconnected) return
+        conn?.send(GameProtocol.encode(NetMsg.Chat(body)))
+        s.chatMessages.add(ChatMessage(fromMe = true, text = body, timestampMs = System.currentTimeMillis()))
+        _state.value = _state.value.copy(chat = s.chatMessages.toList())
+    }
+
+    fun markChatRead() {
+        _state.value = _state.value.copy(unreadChat = 0)
+    }
+
+    // endregion
+
+    // region State projection
+
+    private fun previewBoard(s: GameSession, base: IntArray): IntArray {
+        if (s.pendingPremoves.isEmpty()) return base
+        var board = base
+        for (move in s.pendingPremoves) {
+            board = applyPremoveBoard(board, move, s.iAmWhite)
+        }
+        return board
+    }
+
+    private fun refresh(rebuildBoard: Boolean = true, liveClocks: Boolean = true) {
+        val s = session
+        if (s == null) {
+            _state.value = MatchState()
+            return
+        }
+        val pos = s.positionHistory.getOrNull(s.viewedPly) ?: s.game.pos
+        val lastPly = s.positionHistory.lastIndex
+        val live = s.viewedPly == lastPly
+        val lastMove = s.moveSnapshots.getOrNull(s.viewedPly)
+
+        val showPremovePreview = live && !s.over && !s.myTurn() && s.pendingPremoves.isNotEmpty()
+        val displayBoard = if (showPremovePreview) previewBoard(s, pos.b) else pos.b
+        val premoveSquares = if (showPremovePreview) {
+            s.pendingPremoves.flatMap { listOf(it.from, it.to) }.toSet()
+        } else emptySet()
+
+        val capturedWhite = capturedFromBoard(pos.b, whitePieces = true)
+        val capturedBlack = capturedFromBoard(pos.b, whitePieces = false)
+        val whiteMat = materialValue(capturedBlack)
+        val blackMat = materialValue(capturedWhite)
+
+        val now = SystemClock.elapsedRealtime()
+        val elapsed = if (liveClocks && s.moveHistory.isNotEmpty() && s.clockAnchor > 0L && !s.over) {
+            (now - s.clockAnchor).coerceAtLeast(0L)
+        } else 0L
+        val white = if (liveClocks && s.moveHistory.isNotEmpty() && !s.over && s.game.pos.white) {
+            (s.clockWhiteMs - elapsed).coerceAtLeast(0L)
+        } else s.clockWhiteMs
+        val black = if (liveClocks && s.moveHistory.isNotEmpty() && !s.over && !s.game.pos.white) {
+            (s.clockBlackMs - elapsed).coerceAtLeast(0L)
+        } else s.clockBlackMs
+
+        _state.value = _state.value.copy(
+            started = true,
+            board = if (rebuildBoard) displayBoard.toList() else _state.value.board,
+            whiteToMove = pos.white,
+            iAmWhite = s.iAmWhite,
+            againstStockfish = s.againstStockfish,
+            whiteMs = white,
+            blackMs = black,
+            moveHistory = s.moveHistory.toList(),
+            viewedPly = s.viewedPly,
+            lastPly = lastPly,
+            lastMove = lastMove,
+            checkSquare = if (pos.inCheck()) pos.kingSq(pos.white) else -1,
+            over = s.over,
+            result = s.game.result ?: _state.value.result,
+            canMove = !s.over && s.myTurn() && live,
+            premoves = if (showPremovePreview) s.pendingPremoves.toList() else emptyList(),
+            premoveSquares = premoveSquares,
+            capturedWhitePieces = capturedWhite,
+            capturedBlackPieces = capturedBlack,
+            whiteMaterialLead = (whiteMat - blackMat).coerceAtLeast(0),
+            blackMaterialLead = (blackMat - whiteMat).coerceAtLeast(0),
+            drawSent = s.myDrawOfferPending,
+            drawIncoming = s.opponentDrawOfferPending,
+            chat = s.chatMessages.toList()
+        )
+    }
+
+    private fun titleForResult(result: String, iAmWhite: Boolean): String = when {
+        "White wins" in result -> if (iAmWhite) "You win!" else "White wins"
+        "Black wins" in result -> if (!iAmWhite) "You win!" else "Black wins"
+        else -> "Draw"
+    }
+
+    // endregion
+}

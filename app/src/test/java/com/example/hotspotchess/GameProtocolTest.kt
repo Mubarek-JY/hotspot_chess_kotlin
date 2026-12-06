@@ -2,9 +2,12 @@ package com.example.hotspotchess
 
 import com.example.hotspotchess.net.GameProtocol
 import com.example.hotspotchess.net.NetMsg
+import com.example.hotspotchess.net.PORT
+import com.example.hotspotchess.net.QrHelper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GameProtocolTest {
@@ -45,5 +48,18 @@ class GameProtocolTest {
         assertNull(GameProtocol.parse("CHAT    "))
         assertNull(GameProtocol.parse("UNKNOWN_CMD 123"))
         assertNull(GameProtocol.parse("   "))
+    }
+
+    @Test
+    fun qrPayloadAndIpv4Validation() {
+        val payload = QrHelper.buildPayload("192.168.43.1")
+        assertEquals("HOTSPOT_CHESS:192.168.43.1:$PORT", payload)
+        assertEquals("192.168.43.1", QrHelper.parsePayload(payload))
+        assertEquals("192.168.1.42", QrHelper.parsePayload("  192.168.1.42  "))
+        assertNull(QrHelper.parsePayload("HOTSPOT_CHESS:192.168.43.1:9999"))
+        assertNull(QrHelper.parsePayload("HOTSPOT_CHESS:999.168.43.1:$PORT"))
+        assertNull(QrHelper.parsePayload("not-an-ip"))
+        assertTrue(QrHelper.isValidIpv4("10.0.0.1"))
+        assertFalse(QrHelper.isValidIpv4("256.0.0.1"))
     }
 }
