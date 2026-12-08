@@ -322,12 +322,15 @@ fun SegmentedSelector(
                         shape = RectangleShape
                     )
                     .clickable { onSelect(index) }
-                    .padding(horizontal = 6.dp, vertical = 12.dp),
+                    .padding(horizontal = 4.dp, vertical = 12.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = label,
                     textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                     style = androidx.compose.material3.MaterialTheme.typography.labelMedium,
                     color = if (selected) mono.textPrimary else mono.textSecondary
                 )

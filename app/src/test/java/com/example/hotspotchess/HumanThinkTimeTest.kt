@@ -170,4 +170,27 @@ class HumanThinkTimeTest {
         val fullSearch = HumanThinkTime.searchTimeMs(assess, skill = 20, remainingMs = 300_000L, ply = 10)
         assertTrue("Full skill search ($fullSearch) should exceed Easy ($easySearch)", fullSearch > easySearch)
     }
+
+    @Test
+    fun unlimitedTimeUsesRelaxedPaceRatherThanBulletScale() {
+        val game = Game()
+        for (uci in listOf("e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6")) {
+            assertTrue(game.playText(uci))
+        }
+        val assess = HumanThinkTime.assessPosition(game.pos, game.last, null, ply = 6)
+        val eval = AnalysisResult(14, whiteCp = 25, whiteMate = null, null, "b5a4", emptyList())
+
+        val bulletThink = HumanThinkTime.targetThinkMs(
+            assess, eval, 25, engineIsWhite = true, skill = 14,
+            baseTimeMs = 60_000L, remainingMs = 55_000L, ply = 6, jitterFactor = 1.0f
+        )
+        val unlimitedThink = HumanThinkTime.targetThinkMs(
+            assess, eval, 25, engineIsWhite = true, skill = 14,
+            baseTimeMs = 0L, remainingMs = 0L, ply = 6, jitterFactor = 1.0f
+        )
+        assertTrue(
+            "Unlimited think ($unlimitedThink) should exceed bullet think ($bulletThink)",
+            unlimitedThink > bulletThink
+        )
+    }
 }

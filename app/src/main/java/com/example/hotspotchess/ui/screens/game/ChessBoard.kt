@@ -7,7 +7,8 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
@@ -34,8 +35,11 @@ import com.example.hotspotchess.core.KING
 import com.example.hotspotchess.core.Move
 import com.example.hotspotchess.core.MoveQuality
 import com.example.hotspotchess.ui.board.ChessPieces
+import com.example.hotspotchess.ui.theme.BoardPalette
 import com.example.hotspotchess.ui.theme.MonoTheme
+import com.example.hotspotchess.ui.theme.boardPalette
 import kotlin.math.abs
+import kotlin.math.floor
 import kotlin.math.hypot
 
 private data class ActivePieceAnim(
@@ -66,21 +70,31 @@ fun ChessBoard(
     premoveMode: Boolean = false,
     premoveSquares: Set<Int> = emptySet(),
     bestMoveArrow: Move? = null,
-    moveBadge: Pair<Int, MoveQuality>? = null
+    moveBadge: Pair<Int, MoveQuality>? = null,
+    dragEnabled: Boolean = false,
+    canDragFrom: (Int) -> Boolean = { false },
+    onDragStart: (Int) -> Unit = {},
+    onDragEnd: (Int, Int) -> Unit = { _, _ -> },
+    onDragCancel: () -> Unit = {}
 ) {
     val mono = MonoTheme.colors
+    val boardColors = boardPalette(mono.isDark)
     val context = LocalContext.current
     val pieces = remember { ChessPieces.loadAll(context) }
     val currentOnSquareTap by rememberUpdatedState(onSquareTap)
+    val currentDragEnabled by rememberUpdatedState(dragEnabled)
+    val currentCanDragFrom by rememberUpdatedState(canDragFrom)
+    val currentOnDragStart by rememberUpdatedState(onDragStart)
+    val currentOnDragEnd by rememberUpdatedState(onDragEnd)
+    val currentOnDragCancel by rememberUpdatedState(onDragCancel)
 
-    val lightSquare = if (mono.isDark) Color(0xFF3B3B3B) else Color(0xFFE9E9E9)
-    val darkSquare = if (mono.isDark) Color(0xFF1D1D1D) else Color(0xFFBDBDBD)
-    val markColor = if (mono.isDark) Color.White else Color.Black
+    val lightSquare = boardColors.lightSquare
+    val darkSquare = boardColors.darkSquare
+    val markColor = boardColors.markColor
     val selectedColor = markColor.copy(alpha = 0.28f)
-    val lastMoveColor = markColor.copy(alpha = 0.14f)
     val premoveColor = markColor.copy(alpha = 0.22f)
     val targetColor = markColor.copy(alpha = if (premoveMode) 0.22f else 0.34f)
-    val coordinateColor = if (mono.isDark) Color(0xFF8C8C8C) else Color(0xFF666666)
+    val coordinateColor = boardColors.coordinateColor
     val coordinateText = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
     val badgeFillPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
     val badgeRingPaint = remember {
@@ -102,6 +116,17 @@ fun ChessBoard(
     var prevAnimatedMove by remember { mutableStateOf(lastMove) }
     var activeAnim by remember { mutableStateOf<ActivePieceAnim?>(null) }
     val animProgress = remember { Animatable(1f) }
+
+    var dragFrom by remember { mutableStateOf<Int?>(null) }
+    var dragPosition by remember { mutableStateOf(Offset.Zero) }
+    var dragOver by remember { mutableStateOf(-1) }
+
+    LaunchedEffect(dragEnabled, board) {
+        if (!dragEnabled) {
+            dragFrom = null
+            dragOver = -1
+        }
+    }
 
     LaunchedEffect(lastMove, animateMoves) {
         if (!animateMoves || lastMove == null || lastMove == prevAnimatedMove) {
@@ -142,14 +167,72 @@ fun ChessBoard(
             .fillMaxWidth()
             .aspectRatio(1f)
             .pointerInput(flipped) {
-                detectTapGestures { offset ->
+                fun squareAt(position: Offset): Int? {
                     val cell = size.width / 8f
-                    val col = (offset.x / cell).toInt()
-                    val row = (offset.y / cell).toInt()
-                    if (col in 0..7 && row in 0..7) {
-                        val file = if (flipped) 7 - col else col
-                        val rank = if (flipped) row else 7 - row
-                        currentOnSquareTap(rank * 8 + file)
+                    val col = floor(position.x / cell).toInt()
+                    val row = floor(position.y / cell).toInt()
+                    if (col !in 0..7 || row !in 0..7) return null
+                    val file = if (flipped) 7 - col else col
+                    val rank = if (flipped) row else 7 - row
+                    return rank * 8 + file
+                }
+
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val startSquare = squareAt(down.position) ?: return@awaitEachGesture
+                    val canDrag = currentDragEnabled && currentCanDragFrom(startSquare)
+                    val touchSlop = viewConfiguration.touchSlop
+                    var dragged = false
+                    var releasedCleanly = false
+                    var lastPos = down.position
+
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                lastPos = change.position
+                                releasedCleanly = !change.isConsumed
+                                if (dragged) change.consume()
+                                break
+                            }
+                            if (!dragged && change.isConsumed) break
+                            lastPos = change.position
+                            val distance = (lastPos - down.position).getDistance()
+                            if (!dragged) {
+                                if (distance > touchSlop) {
+                                    if (!canDrag) break
+                                    dragged = true
+                                    change.consume()
+                                    dragFrom = startSquare
+                                    dragPosition = lastPos
+                                    dragOver = squareAt(lastPos) ?: -1
+                                    currentOnDragStart(startSquare)
+                                }
+                            } else {
+                                change.consume()
+                                dragPosition = lastPos
+                                dragOver = squareAt(lastPos) ?: -1
+                            }
+                        }
+
+                        if (dragged) {
+                            if (releasedCleanly) {
+                                val to = squareAt(dragPosition)
+                                if (to != null) currentOnDragEnd(startSquare, to)
+                                else currentOnDragCancel()
+                            } else {
+                                currentOnDragCancel()
+                            }
+                        } else if (releasedCleanly) {
+                            val tapSquare = squareAt(lastPos)
+                            if (tapSquare != null) currentOnSquareTap(tapSquare)
+                        }
+                    } finally {
+                        if (dragged) {
+                            dragFrom = null
+                            dragOver = -1
+                        }
                     }
                 }
             }
@@ -173,20 +256,34 @@ fun ChessBoard(
             val rank = square / 8
             val sqTopLeft = topLeft(square)
             val isDark = (file + rank) % 2 == 0
+            val isLastMoveSquare = lastMove != null &&
+                (lastMove.from == square || lastMove.to == square)
+            val overlay = when {
+                selected == square || dragFrom == square -> selectedColor
+                square in premoveSquares -> premoveColor
+                else -> null
+            }
+            val baseColor = when {
+                isLastMoveSquare && overlay == null && isDark -> boardColors.lastMoveDarkSquare
+                isLastMoveSquare && overlay == null -> boardColors.lastMoveLightSquare
+                isDark -> darkSquare
+                else -> lightSquare
+            }
             drawRect(
-                color = if (isDark) darkSquare else lightSquare,
+                color = baseColor,
                 topLeft = sqTopLeft,
                 size = Size(cell, cell)
             )
-
-            val overlay = when {
-                selected == square -> selectedColor
-                square in premoveSquares -> premoveColor
-                lastMove != null && (lastMove.from == square || lastMove.to == square) -> lastMoveColor
-                else -> null
-            }
             if (overlay != null) {
                 drawRect(color = overlay, topLeft = sqTopLeft, size = Size(cell, cell))
+            }
+
+            if (isLastMoveSquare) {
+                drawLastMoveBrackets(
+                    topLeft = sqTopLeft,
+                    cell = cell,
+                    color = boardColors.lastMoveBracketColor
+                )
             }
 
             if (checkSquare == square) {
@@ -213,11 +310,22 @@ fun ChessBoard(
             }
         }
 
-        // Static pieces (excluding currently animating squares).
+        // Ring around the square currently under the dragged piece.
+        if (dragFrom != null && dragOver in 0..63 && dragOver != dragFrom) {
+            drawRect(
+                color = markColor.copy(alpha = 0.5f),
+                topLeft = topLeft(dragOver) + Offset(cell * 0.04f, cell * 0.04f),
+                size = Size(cell * 0.92f, cell * 0.92f),
+                style = Stroke(width = cell * 0.055f)
+            )
+        }
+
+        // Static pieces (excluding currently animating or dragged squares).
         for (square in 0 until 64) {
             if (runningAnim != null && (square == runningAnim.move.to || square == runningAnim.rookTo)) {
                 continue
             }
+            if (dragFrom == square) continue
             val piece = board.getOrNull(square) ?: 0
             if (piece == 0) continue
             val drawable = pieces[piece] ?: continue
@@ -255,7 +363,7 @@ fun ChessBoard(
                 from = center(bestMoveArrow.from),
                 to = center(bestMoveArrow.to),
                 cell = cell,
-                isDark = mono.isDark
+                boardColors = boardColors
             )
         }
 
@@ -282,11 +390,20 @@ fun ChessBoard(
 
         // Coordinates along board edges.
         if (showCoordinates) {
-            coordinateText.color = coordinateColor.toArgb()
+            val defaultCoordArgb = coordinateColor.toArgb()
+            val darkLastMoveCoordArgb = boardColors.lastMoveBracketColor.copy(alpha = 0.78f).toArgb()
+            fun coordArgb(square: Int): Int {
+                val isLastMove = lastMove != null && (lastMove.from == square || lastMove.to == square)
+                val isDark = (square % 8 + square / 8) % 2 == 0
+                return if (isLastMove && isDark) darkLastMoveCoordArgb else defaultCoordArgb
+            }
+
             coordinateText.textSize = cell * 0.16f
+            val bottomRank = if (flipped) 7 else 0
             for (col in 0..7) {
                 val file = if (flipped) 7 - col else col
                 val fileLabel = ('a' + file).toString()
+                coordinateText.color = coordArgb(bottomRank * 8 + file)
                 drawIntoCanvas { canvas ->
                     coordinateText.textAlign = Paint.Align.RIGHT
                     canvas.nativeCanvas.drawText(
@@ -297,9 +414,11 @@ fun ChessBoard(
                     )
                 }
             }
+            val leftFile = if (flipped) 7 else 0
             for (row in 0..7) {
                 val rank = if (flipped) row + 1 else 8 - row
                 val rankLabel = rank.toString()
+                coordinateText.color = coordArgb((rank - 1) * 8 + leftFile)
                 drawIntoCanvas { canvas ->
                     coordinateText.textAlign = Paint.Align.LEFT
                     canvas.nativeCanvas.drawText(
@@ -311,7 +430,56 @@ fun ChessBoard(
                 }
             }
         }
+
+        // A slightly enlarged copy of the piece follows the finger while dragging.
+        val lifted = dragFrom
+        if (lifted != null) {
+            val piece = board.getOrNull(lifted) ?: 0
+            val drawable = pieces[piece]
+            if (piece != 0 && drawable != null) {
+                val liftedCell = cell * 1.08f
+                val liftedTopLeft = Offset(
+                    dragPosition.x - liftedCell / 2f,
+                    dragPosition.y - liftedCell / 2f
+                )
+                drawPieceDrawable(drawable, liftedTopLeft, liftedCell)
+            }
+        }
     }
+}
+
+private fun DrawScope.drawLastMoveBrackets(topLeft: Offset, cell: Float, color: Color) {
+    // Keep stroke flush at the square boundary so edge coordinates (at 6%) stay clear.
+    val strokeWidth = cell * 0.036f
+    val inset = strokeWidth / 2f
+    val arm = cell * 0.21f
+    val left = topLeft.x + inset
+    val top = topLeft.y + inset
+    val right = topLeft.x + cell - inset
+    val bottom = topLeft.y + cell - inset
+
+    val brackets = Path().apply {
+        moveTo(left, top + arm)
+        lineTo(left, top)
+        lineTo(left + arm, top)
+
+        moveTo(right - arm, top)
+        lineTo(right, top)
+        lineTo(right, top + arm)
+
+        moveTo(right, bottom - arm)
+        lineTo(right, bottom)
+        lineTo(right - arm, bottom)
+
+        moveTo(left + arm, bottom)
+        lineTo(left, bottom)
+        lineTo(left, bottom - arm)
+    }
+    drawPath(
+        path = brackets,
+        color = color,
+        style = Stroke(width = strokeWidth)
+    )
 }
 
 private fun DrawScope.drawPieceDrawable(drawable: Drawable, topLeft: Offset, cell: Float) {
@@ -325,7 +493,7 @@ private fun DrawScope.drawPieceDrawable(drawable: Drawable, topLeft: Offset, cel
     drawIntoCanvas { canvas -> drawable.draw(canvas.nativeCanvas) }
 }
 
-private fun DrawScope.drawArrow(from: Offset, to: Offset, cell: Float, isDark: Boolean) {
+private fun DrawScope.drawArrow(from: Offset, to: Offset, cell: Float, boardColors: BoardPalette) {
     val dx = to.x - from.x
     val dy = to.y - from.y
     val len = hypot(dx, dy)
@@ -347,8 +515,8 @@ private fun DrawScope.drawArrow(from: Offset, to: Offset, cell: Float, isDark: B
         close()
     }
 
-    val haloColor = if (isDark) Color.Black.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.7f)
-    val fillColor = if (isDark) Color(0xCCDCDCDC) else Color(0xCC2E2E2E)
+    val haloColor = boardColors.arrowHaloColor
+    val fillColor = boardColors.arrowFillColor
 
     drawLine(
         color = haloColor,

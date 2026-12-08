@@ -10,6 +10,17 @@ fun formatClockMs(ms: Long): String {
     return "%d:%02d".format(totalSeconds / 60, totalSeconds % 60)
 }
 
+fun formatMatchClock(ms: Long, unlimited: Boolean): String =
+    if (unlimited) "∞" else formatClockMs(ms)
+
+fun formatBaseTimeLabel(baseTimeMs: Long): String =
+    if (baseTimeMs <= 0L) "Unlimited" else "${(baseTimeMs / 60_000L).coerceAtLeast(1L)}m"
+
+fun formatExtraTime(extraMs: Long): String {
+    val totalSeconds = (extraMs / 1000L).coerceAtLeast(1L)
+    return if (totalSeconds % 60L == 0L) "${totalSeconds / 60L} min" else "$totalSeconds sec"
+}
+
 fun formatDate(ts: Long): String =
     if (ts <= 0L) "" else SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(ts))
 

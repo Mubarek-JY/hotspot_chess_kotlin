@@ -36,6 +36,7 @@ import com.example.hotspotchess.ui.components.Panel
 import com.example.hotspotchess.ui.components.PgnExportDialog
 import com.example.hotspotchess.ui.components.PgnImportDialog
 import com.example.hotspotchess.ui.components.ScreenTitle
+import com.example.hotspotchess.ui.formatBaseTimeLabel
 import com.example.hotspotchess.ui.formatDate
 import com.example.hotspotchess.ui.outcomeLabel
 import com.example.hotspotchess.ui.theme.MonoTheme
@@ -165,12 +166,12 @@ private fun GameRow(
     val colorTag = if (game.youWhite) "White" else "Black"
     val fullMoves = (game.uciMoves.size + 1) / 2
     val movesLabel = if (fullMoves == 1) "1 move" else "$fullMoves moves"
-    val mins = (game.baseTimeMs / 60_000L).coerceAtLeast(1L)
+    val timeLabel = formatBaseTimeLabel(game.baseTimeMs)
     val analyzed = game.analysis != null && game.analysis.size == game.uciMoves.size + 1
     val metaParts = buildList {
         add(colorTag)
         add(movesLabel)
-        add("${mins}m")
+        add(timeLabel)
         if (analyzed) add("Analysed")
     }.joinToString(" · ")
 

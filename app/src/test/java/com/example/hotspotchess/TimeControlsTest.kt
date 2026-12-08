@@ -11,6 +11,8 @@ class TimeControlsTest {
     fun presetsAndDefaultsAreConsistent() {
         assertEquals(TimeControls.LABELS.size, TimeControls.MINUTES.size)
         assertTrue(TimeControls.DEFAULT_MINUTES in TimeControls.MINUTES)
+        assertTrue(30 in TimeControls.MINUTES)
+        assertEquals(0L, TimeControls.UNLIMITED_MS)
         TimeControls.MINUTES.forEachIndexed { index, minutes ->
             assertEquals("${minutes}m", TimeControls.LABELS[index])
             assertEquals(index, TimeControls.indexOf(minutes))

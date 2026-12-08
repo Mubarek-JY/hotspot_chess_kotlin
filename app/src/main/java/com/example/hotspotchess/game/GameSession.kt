@@ -42,15 +42,38 @@ class GameSession(
         moveSnapshots.add(null)
     }
 
+    val isUnlimited: Boolean get() = baseTimeMs <= 0L
     val engineWhite: Boolean get() = !iAmWhite
 
     fun myTurn(): Boolean = !over && game.pos.white == iAmWhite
+
+    /** Adds [extraMs] to the given player's clock on timed games. */
+    fun addTime(forWhite: Boolean, extraMs: Long) {
+        if (isUnlimited || extraMs <= 0L) return
+        if (forWhite) clockWhiteMs += extraMs else clockBlackMs += extraMs
+    }
 
     fun recordMove(move: Move) {
         moveHistory.add(game.lastSan ?: move.uci())
         positionHistory.add(game.pos)
         moveSnapshots.add(move)
         viewedPly = positionHistory.lastIndex
+    }
+
+    /** Undo up to [count] plies. Returns true if at least one ply was removed. */
+    fun undoPlies(count: Int): Boolean {
+        var undone = 0
+        while (undone < count && moveHistory.isNotEmpty() && game.undo()) {
+            moveHistory.removeAt(moveHistory.lastIndex)
+            positionHistory.removeAt(positionHistory.lastIndex)
+            moveSnapshots.removeAt(moveSnapshots.lastIndex)
+            undone++
+        }
+        if (undone == 0) return false
+        pendingPremoves.clear()
+        viewedPly = positionHistory.lastIndex
+        lastEngineWhiteCp = null
+        return true
     }
 
     fun stockfishLevelName(): String = when (engineSkill) {

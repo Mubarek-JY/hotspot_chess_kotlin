@@ -68,6 +68,13 @@ fun applyPremoveBoard(board: IntArray, m: Move, forWhite: Boolean): IntArray {
     return nb
 }
 
+private data class UndoFrame(
+    val pos: Pos,
+    val last: Move?,
+    val lastSan: String?,
+    val result: String?
+)
+
 /** A game in progress: current position, history for repetition, result. */
 class Game {
     var pos: Pos = Pos.start()
@@ -79,6 +86,7 @@ class Game {
     var result: String? = null
         private set
     private val seen = HashMap<String, Int>()
+    private val undoStack = ArrayDeque<UndoFrame>()
 
     init { seen[pos.key()] = 1 }
 
@@ -91,6 +99,7 @@ class Game {
         pos.legal().firstOrNull { it.from == from && it.to == to && it.promo == promo }
 
     fun play(m: Move) {
+        undoStack.addLast(UndoFrame(pos, last, lastSan, result))
         lastSan = pos.san(m)
         pos = pos.apply(m)
         last = m
@@ -106,6 +115,21 @@ class Game {
             pos.insufficient() -> "Draw - insufficient material"
             else -> null
         }
+    }
+
+    fun canUndo(): Boolean = undoStack.isNotEmpty()
+
+    /** Revert the last move, restoring the position, SAN, last-move marker and result. */
+    fun undo(): Boolean {
+        val frame = undoStack.removeLastOrNull() ?: return false
+        val key = pos.key()
+        val count = (seen[key] ?: 1) - 1
+        if (count <= 0) seen.remove(key) else seen[key] = count
+        pos = frame.pos
+        last = frame.last
+        lastSan = frame.lastSan
+        result = frame.result
+        return true
     }
 
     /** Apply a move received as UCI text like "e2e4" or "e7e8q". */

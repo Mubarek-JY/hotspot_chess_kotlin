@@ -37,7 +37,7 @@ object Pgn {
             SimpleDateFormat("yyyy.MM.dd", Locale.US).format(Date(timestampMs))
         } else "????.??.??"
         val token = resultToken(resultText)
-        val seconds = (baseTimeMs / 1000L).coerceAtLeast(0L)
+        val timeControl = if (baseTimeMs <= 0L) "-" else "${baseTimeMs / 1000L}"
         val sb = StringBuilder()
         sb.appendLine("[Event \"Passed Pawn Game\"]")
         sb.appendLine("[Site \"Local\"]")
@@ -45,7 +45,7 @@ object Pgn {
         sb.appendLine("[White \"${whiteName.replace("\"", "")}\"]")
         sb.appendLine("[Black \"${blackName.replace("\"", "")}\"]")
         sb.appendLine("[Result \"$token\"]")
-        sb.appendLine("[TimeControl \"$seconds\"]")
+        sb.appendLine("[TimeControl \"$timeControl\"]")
         sb.appendLine()
         val moves = StringBuilder()
         for (i in sanMoves.indices) {

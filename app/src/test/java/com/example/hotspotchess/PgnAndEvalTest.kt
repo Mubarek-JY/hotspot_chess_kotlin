@@ -6,7 +6,10 @@ import com.example.hotspotchess.core.Game
 import com.example.hotspotchess.core.MoveQuality
 import com.example.hotspotchess.core.Pgn
 import com.example.hotspotchess.data.SavedGame
+import com.example.hotspotchess.ui.formatBaseTimeLabel
 import com.example.hotspotchess.ui.formatClockMs
+import com.example.hotspotchess.ui.formatExtraTime
+import com.example.hotspotchess.ui.formatMatchClock
 import com.example.hotspotchess.ui.outcomeLabel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -84,8 +87,21 @@ class PgnAndEvalTest {
         assertEquals(1f, EvalMath.whiteWinProb(term), 0.0001f)
 
         assertEquals("5:00", formatClockMs(300_000L))
+        assertEquals("30:00", formatClockMs(1_800_000L))
         assertEquals("0:01", formatClockMs(1L))
         assertEquals("0:00", formatClockMs(0L))
+        assertEquals("∞", formatMatchClock(0L, unlimited = true))
+        assertEquals("5:00", formatMatchClock(300_000L, unlimited = false))
+        assertEquals("Unlimited", formatBaseTimeLabel(0L))
+        assertEquals("30m", formatBaseTimeLabel(1_800_000L))
+        assertEquals("1 min", formatExtraTime(60_000L))
+        assertEquals("3 min", formatExtraTime(180_000L))
+        assertEquals("30 sec", formatExtraTime(30_000L))
+
+        val unlimitedPgn = Pgn.export("You", "Stockfish", "1-0", listOf("e4"), 0L, baseTimeMs = 0L)
+        assertTrue(unlimitedPgn.contains("[TimeControl \"-\"]"))
+        val thirtyMinPgn = Pgn.export("You", "Stockfish", "1-0", listOf("e4"), 0L, baseTimeMs = 1_800_000L)
+        assertTrue(thirtyMinPgn.contains("[TimeControl \"1800\"]"))
 
         val savedWin = SavedGame(1L, 0L, "Friend", true, "Checkmate - White wins", emptyList(), emptyList(), 300_000L)
         val savedLoss = savedWin.copy(youWhite = false)

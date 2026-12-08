@@ -15,7 +15,7 @@ class GameProtocolTest {
     fun controlMessagesRoundTrip() {
         val messages = listOf(
             NetMsg.Start(white = true, baseTimeMs = 300_000L),
-            NetMsg.Start(white = false, baseTimeMs = 60_000L),
+            NetMsg.Start(white = false, baseTimeMs = 1_800_000L),
             NetMsg.MoveMsg("e2e4", whiteMs = 299_100L, blackMs = 300_000L),
             NetMsg.MoveMsg("e7e8q", whiteMs = null, blackMs = null),
             NetMsg.Flag(whiteFlagged = true),
@@ -25,7 +25,16 @@ class GameProtocolTest {
             NetMsg.Decline,
             NetMsg.Rematch,
             NetMsg.RematchAccept,
-            NetMsg.RematchDecline
+            NetMsg.RematchDecline,
+            NetMsg.Takeback(plies = 1),
+            NetMsg.Takeback(plies = 2),
+            NetMsg.TakebackAccept,
+            NetMsg.TakebackDecline,
+            NetMsg.AddTime(extraMs = 60_000L),
+            NetMsg.AddTime(extraMs = 300_000L),
+            NetMsg.AddTimeAccept(extraMs = 60_000L),
+            NetMsg.AddTimeDecline,
+            NetMsg.ClockSync(whiteMs = 359_000L, blackMs = 280_000L)
         )
         for (msg in messages) {
             val encoded = GameProtocol.encode(msg)
@@ -48,6 +57,28 @@ class GameProtocolTest {
         assertNull(GameProtocol.parse("CHAT    "))
         assertNull(GameProtocol.parse("UNKNOWN_CMD 123"))
         assertNull(GameProtocol.parse("   "))
+    }
+
+    @Test
+    fun invalidTakebackCountsAreRejected() {
+        assertNull(GameProtocol.parse("TAKEBACK"))
+        assertNull(GameProtocol.parse("TAKEBACK 0"))
+        assertNull(GameProtocol.parse("TAKEBACK 3"))
+        assertNull(GameProtocol.parse("TAKEBACK nope"))
+    }
+
+    @Test
+    fun invalidAddTimeAndClockSyncAreRejected() {
+        assertNull(GameProtocol.parse("ADD_TIME"))
+        assertNull(GameProtocol.parse("ADD_TIME 0"))
+        assertNull(GameProtocol.parse("ADD_TIME 999"))
+        assertNull(GameProtocol.parse("ADD_TIME 7200000"))
+        assertNull(GameProtocol.parse("ADD_TIME nope"))
+        assertNull(GameProtocol.parse("ADD_TIME_ACCEPT"))
+        assertNull(GameProtocol.parse("ADD_TIME_ACCEPT 0"))
+        assertNull(GameProtocol.parse("CLOCK_SYNC 1000"))
+        assertNull(GameProtocol.parse("CLOCK_SYNC -1 1000"))
+        assertNull(GameProtocol.parse("CLOCK_SYNC 1000 -5"))
     }
 
     @Test

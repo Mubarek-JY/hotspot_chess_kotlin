@@ -12,6 +12,13 @@ sealed class NetMsg {
     data object Rematch : NetMsg()
     data object RematchAccept : NetMsg()
     data object RematchDecline : NetMsg()
+    data class Takeback(val plies: Int) : NetMsg()
+    data object TakebackAccept : NetMsg()
+    data object TakebackDecline : NetMsg()
+    data class AddTime(val extraMs: Long) : NetMsg()
+    data class AddTimeAccept(val extraMs: Long) : NetMsg()
+    data object AddTimeDecline : NetMsg()
+    data class ClockSync(val whiteMs: Long, val blackMs: Long) : NetMsg()
     data class Chat(val text: String) : NetMsg()
 }
 
@@ -31,6 +38,13 @@ object GameProtocol {
         NetMsg.Rematch -> "REMATCH"
         NetMsg.RematchAccept -> "REMATCH_ACCEPT"
         NetMsg.RematchDecline -> "REMATCH_DECLINE"
+        is NetMsg.Takeback -> "TAKEBACK ${msg.plies}"
+        NetMsg.TakebackAccept -> "TAKEBACK_ACCEPT"
+        NetMsg.TakebackDecline -> "TAKEBACK_DECLINE"
+        is NetMsg.AddTime -> "ADD_TIME ${msg.extraMs}"
+        is NetMsg.AddTimeAccept -> "ADD_TIME_ACCEPT ${msg.extraMs}"
+        NetMsg.AddTimeDecline -> "ADD_TIME_DECLINE"
+        is NetMsg.ClockSync -> "CLOCK_SYNC ${msg.whiteMs} ${msg.blackMs}"
         is NetMsg.Chat -> "CHAT ${escapeChat(msg.text)}"
     }
 
@@ -63,6 +77,26 @@ object GameProtocol {
             "REMATCH" -> NetMsg.Rematch
             "REMATCH_ACCEPT" -> NetMsg.RematchAccept
             "REMATCH_DECLINE" -> NetMsg.RematchDecline
+            "TAKEBACK" -> {
+                val plies = p.getOrNull(1)?.toIntOrNull()?.takeIf { it in 1..2 } ?: return null
+                NetMsg.Takeback(plies)
+            }
+            "TAKEBACK_ACCEPT" -> NetMsg.TakebackAccept
+            "TAKEBACK_DECLINE" -> NetMsg.TakebackDecline
+            "ADD_TIME" -> {
+                val extraMs = p.getOrNull(1)?.toLongOrNull()?.takeIf { it in 1_000L..3_600_000L } ?: return null
+                NetMsg.AddTime(extraMs)
+            }
+            "ADD_TIME_ACCEPT" -> {
+                val extraMs = p.getOrNull(1)?.toLongOrNull()?.takeIf { it in 1_000L..3_600_000L } ?: return null
+                NetMsg.AddTimeAccept(extraMs)
+            }
+            "ADD_TIME_DECLINE" -> NetMsg.AddTimeDecline
+            "CLOCK_SYNC" -> {
+                val whiteMs = p.getOrNull(1)?.toLongOrNull()?.takeIf { it >= 0L } ?: return null
+                val blackMs = p.getOrNull(2)?.toLongOrNull()?.takeIf { it >= 0L } ?: return null
+                NetMsg.ClockSync(whiteMs, blackMs)
+            }
             else -> null
         }
     }

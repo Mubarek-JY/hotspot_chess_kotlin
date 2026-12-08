@@ -49,6 +49,7 @@ data class MatchState(
     val whiteToMove: Boolean = true,
     val iAmWhite: Boolean = true,
     val againstStockfish: Boolean = false,
+    val unlimitedTime: Boolean = false,
     val whiteMs: Long = 0L,
     val blackMs: Long = 0L,
     val moveHistory: List<String> = emptyList(),
@@ -73,6 +74,13 @@ data class MatchState(
     val rematchSent: Boolean = false,
     val rematchIncoming: Boolean = false,
     val rematchDeclined: Boolean = false,
+    val takebackSent: Boolean = false,
+    val takebackPlies: Int = 0,
+    val takebackIncoming: Int? = null,
+    val takebackDeclined: Boolean = false,
+    val addTimeSentMs: Long = 0L,
+    val addTimeIncomingMs: Long? = null,
+    val addTimeDeclined: Boolean = false,
     val peerDisconnected: Boolean = false,
     val savedGameId: Long? = null,
     val engineThinking: Boolean = false,
@@ -86,7 +94,15 @@ data class MatchState(
     val unreadChat: Int = 0
 ) {
     val bottomIsWhite: Boolean get() = !flipped
-    val canPremove: Boolean get() = started && !over && !canMove && viewedPly == lastPly
+    val canPremove: Boolean get() = started && !over && !canMove && viewedPly == lastPly &&
+        takebackIncoming == null && !takebackSent
+    val canTakeback: Boolean get() = started && !over && viewedPly == lastPly &&
+        takebackIncoming == null && !takebackSent && !drawIncoming && !drawSent &&
+        !peerDisconnected &&
+        moveHistory.size >= if (whiteToMove == iAmWhite) 2 else 1
+    val canRequestAddTime: Boolean get() = started && !over && !againstStockfish && !unlimitedTime &&
+        !peerDisconnected && addTimeIncomingMs == null && addTimeSentMs == 0L &&
+        !drawIncoming && takebackIncoming == null
 }
 
 /**
@@ -108,6 +124,7 @@ class MatchViewModel(app: Application) : AndroidViewModel(app) {
     private var engineGen = 0
     private var engineThinkJob: Job? = null
     private var ticker: Job? = null
+    private var addTimeRequestedAtPly: Int = -1
 
     override fun onCleared() {
         stopAll()
@@ -377,6 +394,12 @@ class MatchViewModel(app: Application) : AndroidViewModel(app) {
     private fun applyMoveInternal(move: Move) {
         val s = session ?: return
         if (s.over) return
+        _state.value = _state.value.copy(
+            takebackSent = false,
+            takebackPlies = 0,
+            takebackDeclined = false,
+            addTimeDeclined = false
+        )
         commitClockElapsed(s)
         s.game.play(move)
         s.recordMove(move)
@@ -422,17 +445,19 @@ class MatchViewModel(app: Application) : AndroidViewModel(app) {
     private fun beginSession(newSession: GameSession) {
         session = newSession
         newSession.clockAnchor = 0L
+        addTimeRequestedAtPly = -1
         _state.value = MatchState(
             started = true,
             iAmWhite = newSession.iAmWhite,
             againstStockfish = newSession.againstStockfish,
+            unlimitedTime = newSession.isUnlimited,
             whiteMs = newSession.clockWhiteMs,
             blackMs = newSession.clockBlackMs,
             flipped = !newSession.iAmWhite,
             opponentName = if (newSession.againstStockfish) "Stockfish (${newSession.stockfishLevelName()})" else "Friend"
         )
         refresh(rebuildBoard = true)
-        startTicker()
+        if (!newSession.isUnlimited) startTicker()
     }
 
     private fun finishGame(resultMessage: String, dialogTitle: String) {
@@ -442,6 +467,7 @@ class MatchViewModel(app: Application) : AndroidViewModel(app) {
         s.pendingPremoves.clear()
         s.myDrawOfferPending = false
         s.opponentDrawOfferPending = false
+        addTimeRequestedAtPly = -1
         ticker?.cancel()
         ticker = null
         engineThinkJob?.cancel()
@@ -468,6 +494,13 @@ class MatchViewModel(app: Application) : AndroidViewModel(app) {
             promotion = null,
             drawSent = false,
             drawIncoming = false,
+            takebackSent = false,
+            takebackPlies = 0,
+            takebackIncoming = null,
+            takebackDeclined = false,
+            addTimeSentMs = 0L,
+            addTimeIncomingMs = null,
+            addTimeDeclined = false,
             premoves = emptyList(),
             premoveSquares = emptySet(),
             savedGameId = saved?.id
@@ -489,6 +522,7 @@ class MatchViewModel(app: Application) : AndroidViewModel(app) {
         NetworkDiscovery.clearNetworkBinding(getApplication())
         stopStockfish()
         session = null
+        addTimeRequestedAtPly = -1
         _state.value = MatchState()
     }
 
@@ -513,7 +547,7 @@ class MatchViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun updateLiveClocks(s: GameSession) {
-        if (s.over || s.moveHistory.isEmpty() || s.clockAnchor <= 0L) return
+        if (s.isUnlimited || s.over || s.moveHistory.isEmpty() || s.clockAnchor <= 0L) return
         val now = SystemClock.elapsedRealtime()
         val elapsed = (now - s.clockAnchor).coerceAtLeast(0L)
         val liveWhite = if (s.game.pos.white) (s.clockWhiteMs - elapsed).coerceAtLeast(0L) else s.clockWhiteMs
@@ -531,6 +565,7 @@ class MatchViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun commitClockElapsed(s: GameSession) {
+        if (s.isUnlimited) return
         val now = SystemClock.elapsedRealtime()
         if (s.moveHistory.isEmpty() || s.clockAnchor <= 0L) {
             s.clockAnchor = now
@@ -576,6 +611,12 @@ class MatchViewModel(app: Application) : AndroidViewModel(app) {
             is NetMsg.MoveMsg -> {
                 if (s == null || s.over) return
                 val move = s.game.pos.uciToMove(msg.uci) ?: return
+                _state.value = _state.value.copy(
+                    takebackSent = false,
+                    takebackPlies = 0,
+                    takebackDeclined = false,
+                    addTimeDeclined = false
+                )
                 if (msg.whiteMs == null || msg.blackMs == null) {
                     commitClockElapsed(s)
                 }
@@ -647,6 +688,75 @@ class MatchViewModel(app: Application) : AndroidViewModel(app) {
 
             NetMsg.RematchDecline -> {
                 _state.value = _state.value.copy(rematchSent = false, rematchDeclined = true)
+            }
+
+            is NetMsg.Takeback -> {
+                if (s == null || s.over || s.moveHistory.size < msg.plies) {
+                    conn?.send(GameProtocol.encode(NetMsg.TakebackDecline))
+                    return
+                }
+                _state.value = _state.value.copy(takebackIncoming = msg.plies, takebackDeclined = false)
+            }
+
+            NetMsg.TakebackAccept -> {
+                if (s == null || s.over) return
+                val plies = _state.value.takebackPlies
+                if (plies <= 0) return
+                commitClockElapsed(s)
+                s.undoPlies(plies)
+                s.clockAnchor = SystemClock.elapsedRealtime()
+                _state.value = _state.value.copy(
+                    takebackSent = false,
+                    takebackPlies = 0,
+                    takebackDeclined = false,
+                    addTimeDeclined = false
+                )
+                refresh()
+            }
+
+            NetMsg.TakebackDecline -> {
+                _state.value = _state.value.copy(
+                    takebackSent = false,
+                    takebackPlies = 0,
+                    takebackDeclined = true
+                )
+            }
+
+            is NetMsg.AddTime -> {
+                if (s == null || s.over || s.isUnlimited || _state.value.addTimeIncomingMs != null) {
+                    conn?.send(GameProtocol.encode(NetMsg.AddTimeDecline))
+                    return
+                }
+                _state.value = _state.value.copy(addTimeIncomingMs = msg.extraMs, addTimeDeclined = false)
+            }
+
+            is NetMsg.AddTimeAccept -> {
+                if (s == null || s.over || s.isUnlimited) return
+                val sentMs = _state.value.addTimeSentMs
+                if (sentMs <= 0L) return
+                val extraMs = if (msg.extraMs == sentMs) msg.extraMs else sentMs
+                commitClockElapsed(s)
+                s.addTime(forWhite = s.iAmWhite, extraMs = extraMs)
+                val movedWhilePending = addTimeRequestedAtPly in 0 until s.moveHistory.size
+                addTimeRequestedAtPly = -1
+                _state.value = _state.value.copy(addTimeSentMs = 0L, addTimeDeclined = false)
+                if (movedWhilePending) {
+                    conn?.send(GameProtocol.encode(NetMsg.ClockSync(s.clockWhiteMs, s.clockBlackMs)))
+                }
+                refresh()
+            }
+
+            NetMsg.AddTimeDecline -> {
+                addTimeRequestedAtPly = -1
+                _state.value = _state.value.copy(addTimeSentMs = 0L, addTimeDeclined = true)
+            }
+
+            is NetMsg.ClockSync -> {
+                if (s == null || s.over || s.isUnlimited) return
+                s.clockWhiteMs = msg.whiteMs
+                s.clockBlackMs = msg.blackMs
+                s.clockAnchor = SystemClock.elapsedRealtime()
+                refresh()
             }
         }
     }
@@ -738,6 +848,81 @@ class MatchViewModel(app: Application) : AndroidViewModel(app) {
         _state.value = _state.value.copy(unreadChat = 0)
     }
 
+    /**
+     * Ask to take back the last move. Against Stockfish this happens immediately.
+     * Against a friend the opponent has to accept, and both sides then undo together.
+     */
+    fun requestTakeback() {
+        val s = session ?: return
+        if (!_state.value.canTakeback) return
+        val plies = if (s.game.pos.white == s.iAmWhite) 2 else 1
+
+        if (s.againstStockfish) {
+            if (engineThinkJob != null || _state.value.engineThinking) {
+                engineThinkJob?.cancel()
+                engineThinkJob = null
+                engine?.cancelSearch()
+            }
+            commitClockElapsed(s)
+            if (!s.undoPlies(plies)) return
+            s.clockAnchor = SystemClock.elapsedRealtime()
+            _state.value = _state.value.copy(engineThinking = false, takebackSent = false, takebackPlies = 0)
+            refresh()
+            return
+        }
+
+        if (_state.value.peerDisconnected || _state.value.takebackSent) return
+        conn?.send(GameProtocol.encode(NetMsg.Takeback(plies)))
+        _state.value = _state.value.copy(
+            takebackSent = true,
+            takebackPlies = plies,
+            takebackDeclined = false
+        )
+    }
+
+    fun respondTakeback(accept: Boolean) {
+        val s = session ?: return
+        val plies = _state.value.takebackIncoming ?: return
+        if (s.over) {
+            _state.value = _state.value.copy(takebackIncoming = null)
+            return
+        }
+        _state.value = _state.value.copy(takebackIncoming = null)
+        if (accept) {
+            conn?.send(GameProtocol.encode(NetMsg.TakebackAccept))
+            commitClockElapsed(s)
+            s.undoPlies(plies)
+            s.clockAnchor = SystemClock.elapsedRealtime()
+            refresh()
+        } else {
+            conn?.send(GameProtocol.encode(NetMsg.TakebackDecline))
+        }
+    }
+
+    /** Ask the opponent to add [extraMs] milliseconds to the requester's clock. */
+    fun requestAddTime(extraMs: Long) {
+        val s = session ?: return
+        if (!_state.value.canRequestAddTime || extraMs <= 0L) return
+        addTimeRequestedAtPly = s.moveHistory.size
+        conn?.send(GameProtocol.encode(NetMsg.AddTime(extraMs)))
+        _state.value = _state.value.copy(addTimeSentMs = extraMs, addTimeDeclined = false)
+    }
+
+    fun respondAddTime(accept: Boolean) {
+        val s = session ?: return
+        val extraMs = _state.value.addTimeIncomingMs ?: return
+        _state.value = _state.value.copy(addTimeIncomingMs = null)
+        if (s.over || s.isUnlimited) return
+        if (accept) {
+            commitClockElapsed(s)
+            s.addTime(forWhite = !s.iAmWhite, extraMs = extraMs)
+            conn?.send(GameProtocol.encode(NetMsg.AddTimeAccept(extraMs)))
+            refresh()
+        } else {
+            conn?.send(GameProtocol.encode(NetMsg.AddTimeDecline))
+        }
+    }
+
     // endregion
 
     // region State projection
@@ -774,13 +959,13 @@ class MatchViewModel(app: Application) : AndroidViewModel(app) {
         val blackMat = materialValue(capturedWhite)
 
         val now = SystemClock.elapsedRealtime()
-        val elapsed = if (liveClocks && s.moveHistory.isNotEmpty() && s.clockAnchor > 0L && !s.over) {
+        val elapsed = if (liveClocks && !s.isUnlimited && s.moveHistory.isNotEmpty() && s.clockAnchor > 0L && !s.over) {
             (now - s.clockAnchor).coerceAtLeast(0L)
         } else 0L
-        val white = if (liveClocks && s.moveHistory.isNotEmpty() && !s.over && s.game.pos.white) {
+        val white = if (liveClocks && !s.isUnlimited && s.moveHistory.isNotEmpty() && !s.over && s.game.pos.white) {
             (s.clockWhiteMs - elapsed).coerceAtLeast(0L)
         } else s.clockWhiteMs
-        val black = if (liveClocks && s.moveHistory.isNotEmpty() && !s.over && !s.game.pos.white) {
+        val black = if (liveClocks && !s.isUnlimited && s.moveHistory.isNotEmpty() && !s.over && !s.game.pos.white) {
             (s.clockBlackMs - elapsed).coerceAtLeast(0L)
         } else s.clockBlackMs
 
@@ -790,6 +975,7 @@ class MatchViewModel(app: Application) : AndroidViewModel(app) {
             whiteToMove = pos.white,
             iAmWhite = s.iAmWhite,
             againstStockfish = s.againstStockfish,
+            unlimitedTime = s.isUnlimited,
             whiteMs = white,
             blackMs = black,
             moveHistory = s.moveHistory.toList(),

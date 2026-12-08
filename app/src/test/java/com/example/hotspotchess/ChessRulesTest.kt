@@ -11,6 +11,7 @@ import com.example.hotspotchess.core.capturedFromBoard
 import com.example.hotspotchess.core.materialValue
 import com.example.hotspotchess.core.premoveTargets
 import com.example.hotspotchess.core.sqIndex
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -93,6 +94,50 @@ class ChessRulesTest {
         val afterCastle = applyPremoveBoard(castleBoard, Move(sqIndex("e1"), sqIndex("g1")), forWhite = true)
         assertEquals(0, afterCastle[sqIndex("h1")])
         assertEquals(ROOK, afterCastle[sqIndex("f1")])
+    }
+
+    @Test
+    fun undoRestoresPreviousPositionAndMoveInfo() {
+        val game = Game()
+        for (uci in listOf("e2e4", "e7e5", "g1f3")) {
+            assertTrue(game.playText(uci))
+        }
+        assertEquals("Nf3", game.lastSan)
+        assertEquals(Move(sqIndex("g1"), sqIndex("f3")), game.last)
+
+        assertTrue(game.canUndo())
+        assertTrue(game.undo())
+        assertEquals(Move(sqIndex("e7"), sqIndex("e5")), game.last)
+        assertEquals("e5", game.lastSan)
+        assertTrue("After Black's reply it is White to move", game.pos.white)
+
+        assertTrue(game.undo())
+        assertEquals("e4", game.lastSan)
+        assertFalse(game.pos.white)
+
+        assertTrue(game.undo())
+        assertFalse("Undo stack should be empty at the start", game.undo())
+        assertNull(game.last)
+        assertNull(game.lastSan)
+        assertArrayEquals(Pos.start().b, game.pos.b)
+        assertTrue(game.pos.white)
+    }
+
+    @Test
+    fun undoAfterCheckmateClearsResult() {
+        val game = Game()
+        val ucis = listOf("e2e4", "e7e5", "d1h5", "b8c6", "f1c4", "g8f6", "h5f7")
+        for (uci in ucis) {
+            assertTrue(game.playText(uci))
+        }
+        assertEquals("Checkmate - White wins", game.result)
+
+        assertTrue(game.undo())
+        assertNull(game.result)
+        assertEquals(Move(sqIndex("g8"), sqIndex("f6")), game.last)
+
+        assertTrue(game.playText("h5f7"))
+        assertEquals("Checkmate - White wins", game.result)
     }
 
     @Test

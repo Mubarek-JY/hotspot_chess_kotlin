@@ -54,4 +54,45 @@ val InaccuracyAmber = Color(0xFFE0A400)
 val MistakeOrange = Color(0xFFE06C00)
 val BlunderRed = Color(0xFFD32F2F)
 
+/** Monochrome board colours; dark mode preserves light-mode contrast so both piece sets stay crisp. */
+@Immutable
+data class BoardPalette(
+    val lightSquare: Color,
+    val darkSquare: Color,
+    val lastMoveLightSquare: Color,
+    val lastMoveDarkSquare: Color,
+    val lastMoveBracketColor: Color,
+    val markColor: Color,
+    val coordinateColor: Color,
+    val arrowHaloColor: Color,
+    val arrowFillColor: Color
+)
+
+val LightBoardPalette = BoardPalette(
+    lightSquare = Color(0xFFE9E9E9),
+    darkSquare = Color(0xFFBDBDBD),
+    lastMoveLightSquare = Color(0xFFFAFAFA),
+    lastMoveDarkSquare = Color(0xFF969696),
+    lastMoveBracketColor = Color(0xFF141414),
+    markColor = Color.Black,
+    coordinateColor = Color(0xFF666666),
+    arrowHaloColor = Color.White.copy(alpha = 0.7f),
+    arrowFillColor = Color(0xCC2E2E2E)
+)
+
+val DarkBoardPalette = BoardPalette(
+    lightSquare = Color(0xFFDEDEDE),
+    darkSquare = Color(0xFFB2B2B2),
+    lastMoveLightSquare = Color(0xFFF5F5F5),
+    lastMoveDarkSquare = Color(0xFF8C8C8C),
+    lastMoveBracketColor = Color(0xFF141414),
+    markColor = Color.Black,
+    coordinateColor = Color(0xFF5C5C5C),
+    arrowHaloColor = Color.White.copy(alpha = 0.7f),
+    arrowFillColor = Color(0xCC2E2E2E)
+)
+
+fun boardPalette(isDark: Boolean): BoardPalette =
+    if (isDark) DarkBoardPalette else LightBoardPalette
+
 val LocalMonoPalette = staticCompositionLocalOf { LightMonoPalette }

@@ -8,9 +8,9 @@ The UI is built entirely with JetBrains Compose in Kotlin. It is deliberately mo
 
 Three tabs: **Play**, **History** and **Settings**. Games and analysis open full-screen.
 
-- **Play a friend** — one phone hosts, the other joins. The host shows a QR code and its local IP address; the guest scans it or types the address. Pick a colour and a 1, 3, 5, 10 or 15 minute clock. Moves travel directly between the phones over TCP port 8765.
-- **Play Stockfish** — choose a difficulty (Easy, Medium, Hard, Full), your colour and a clock. The engine binary is embedded in the APK, so it runs offline.
-- **Game screen** — tap a piece then a destination. Legal-move dots, coordinates, move animation, premoves, both clocks, check/checkmate/draw detection, resign and draw offers, promotion picker, and an in-game move list are included.
+- **Play a friend** — one phone hosts, the other joins. The host shows a QR code and its local IP address; the guest scans it or types the address. Pick a colour and a 1, 3, 5, 10, 15 or 30 minute clock. Moves travel directly between the phones over TCP port 8765.
+- **Play Stockfish** — choose a difficulty (Easy, Medium, Hard, Full), your colour and a clock (or unlimited time). The engine binary is embedded in the APK, so it runs offline.
+- **Game screen** — tap a piece then a destination, or drag it to a square. Legal-move dots, coordinates, move animation, premoves, takeback/undo (instant against Stockfish, by agreement with a friend), extra-time requests against a friend, both clocks, check/checkmate/draw detection, resign and draw offers, promotion picker, and an in-game move list are included.
 - **History** — completed games are stored locally. Import a PGN, export a game, or delete entries.
 - **Analysis** — replay any finished game, step through the engine's evaluation, and run a full-game review that grades each move (inaccuracy / mistake / blunder). Reviewed evaluations are saved with the game.
 - **Settings** — system/light/dark theme, board coordinates, move animation, legal-move dots, default time control, and reset defaults.
@@ -78,7 +78,7 @@ tools/          Reproducible x86_64 emulator engine build
 
 - One TCP port is used: **8765**. Both phones must be on the same local network.
 - Games are stored on the device; there is no cloud sync.
-- Reconnecting after a dropped connection, undo and sounds are not implemented.
+- Reconnecting after a dropped connection and sounds are not implemented.
 - The board and interface follow the app theme. Move-quality colours (amber, orange, red) are the only intentional exceptions to the monochrome palette.
 
 ## Licensing

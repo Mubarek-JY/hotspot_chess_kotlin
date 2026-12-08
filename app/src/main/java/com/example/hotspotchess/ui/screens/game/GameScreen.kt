@@ -44,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -56,10 +57,12 @@ import com.example.hotspotchess.data.AppSettings
 import com.example.hotspotchess.ui.board.ChessPieces
 import com.example.hotspotchess.ui.components.BackButton
 import com.example.hotspotchess.ui.components.BorderedButton
-import com.example.hotspotchess.ui.formatClockMs
+import com.example.hotspotchess.ui.formatExtraTime
+import com.example.hotspotchess.ui.formatMatchClock
 import com.example.hotspotchess.ui.match.MatchState
 import com.example.hotspotchess.ui.match.MatchViewModel
 import com.example.hotspotchess.ui.theme.BlunderRed
+import com.example.hotspotchess.ui.theme.DarkBoardPalette
 import com.example.hotspotchess.ui.theme.MonoFont
 import com.example.hotspotchess.ui.theme.MonoTheme
 import java.text.SimpleDateFormat
@@ -84,6 +87,7 @@ fun GameScreen(
     var confirmLeave by remember { mutableStateOf(false) }
     var confirmResign by remember { mutableStateOf(false) }
     var showChat by remember { mutableStateOf(false) }
+    var showAddTimeDialog by remember { mutableStateOf(false) }
     var showGameOverDialog by remember(state.over, state.result) { mutableStateOf(state.over) }
     var exited by remember { mutableStateOf(false) }
 
@@ -99,10 +103,13 @@ fun GameScreen(
         targets = emptyList()
     }
 
-    LaunchedEffect(state.over) {
+    LaunchedEffect(state.over, state.addTimeIncomingMs) {
         if (state.over) {
             confirmResign = false
             confirmLeave = false
+            showAddTimeDialog = false
+        } else if (state.addTimeIncomingMs != null) {
+            showAddTimeDialog = false
         }
     }
 
@@ -232,7 +239,12 @@ fun GameScreen(
             enemyIsWhite = !topIsWhite,
             materialLead = if (topIsWhite) state.whiteMaterialLead else state.blackMaterialLead,
             ms = if (topIsWhite) state.whiteMs else state.blackMs,
-            active = state.whiteToMove == topIsWhite && !state.over
+            active = state.whiteToMove == topIsWhite && !state.over,
+            unlimitedTime = state.unlimitedTime,
+            showAddTime = !state.over && !state.againstStockfish && !state.unlimitedTime && topIsWhite == state.iAmWhite,
+            addTimeSent = state.addTimeSentMs > 0L,
+            addTimeEnabled = state.canRequestAddTime,
+            onRequestAddTime = { showAddTimeDialog = true }
         )
 
         ChessBoard(
@@ -247,7 +259,29 @@ fun GameScreen(
             animateMoves = settings.animateMoves && state.viewedPly == state.lastPly,
             premoveMode = state.canPremove,
             premoveSquares = state.premoveSquares,
-            onSquareTap = ::tapSquare
+            onSquareTap = ::tapSquare,
+            dragEnabled = state.canMove || state.canPremove,
+            canDragFrom = { square ->
+                val piece = state.board.getOrNull(square) ?: 0
+                piece != 0 && (piece > 0) == state.iAmWhite
+            },
+            onDragStart = { square ->
+                selected = square
+                targets = if (state.canMove) vm.legalTargets(square) else vm.premoveTargets(square)
+            },
+            onDragEnd = { from, to ->
+                if (state.canMove) {
+                    if (vm.legalTargets(from).contains(to)) vm.playMove(from, to)
+                } else if (state.canPremove) {
+                    if (vm.premoveTargets(from).contains(to)) vm.queuePremove(from, to)
+                }
+                selected = null
+                targets = emptyList()
+            },
+            onDragCancel = {
+                selected = null
+                targets = emptyList()
+            }
         )
 
         ClockRow(
@@ -256,7 +290,12 @@ fun GameScreen(
             enemyIsWhite = !bottomIsWhite,
             materialLead = if (bottomIsWhite) state.whiteMaterialLead else state.blackMaterialLead,
             ms = if (bottomIsWhite) state.whiteMs else state.blackMs,
-            active = state.whiteToMove == bottomIsWhite && !state.over
+            active = state.whiteToMove == bottomIsWhite && !state.over,
+            unlimitedTime = state.unlimitedTime,
+            showAddTime = !state.over && !state.againstStockfish && !state.unlimitedTime && bottomIsWhite == state.iAmWhite,
+            addTimeSent = state.addTimeSentMs > 0L,
+            addTimeEnabled = state.canRequestAddTime,
+            onRequestAddTime = { showAddTimeDialog = true }
         )
 
         Spacer(Modifier.height(2.dp))
@@ -270,6 +309,12 @@ fun GameScreen(
                 label = "<",
                 enabled = state.viewedPly > 0,
                 onClick = { vm.viewPly((state.viewedPly - 1).coerceAtLeast(0)) }
+            )
+            Spacer(Modifier.width(4.dp))
+            StepButton(
+                label = ">",
+                enabled = state.viewedPly < state.lastPly,
+                onClick = { vm.viewPly((state.viewedPly + 1).coerceAtMost(state.lastPly)) }
             )
             Text(
                 text = statusText(state),
@@ -291,11 +336,15 @@ fun GameScreen(
                     }
                     .padding(horizontal = 8.dp, vertical = 6.dp)
             )
-            StepButton(
-                label = ">",
-                enabled = state.viewedPly < state.lastPly,
-                onClick = { vm.viewPly((state.viewedPly + 1).coerceAtMost(state.lastPly)) }
-            )
+            if (!state.over) {
+                Spacer(Modifier.width(4.dp))
+                StepButton(
+                    label = if (state.takebackSent) "Sent" else "Undo",
+                    enabled = state.canTakeback,
+                    width = 56.dp,
+                    onClick = vm::requestTakeback
+                )
+            }
         }
 
         Spacer(Modifier.weight(1f))
@@ -361,8 +410,7 @@ fun GameScreen(
                 showGameOverDialog = false
                 state.savedGameId?.let(onAnalysis)
             },
-            onInspectBoard = { showGameOverDialog = false },
-            onNewGame = ::leave
+            onDismiss = { showGameOverDialog = false }
         )
     }
 
@@ -403,6 +451,67 @@ fun GameScreen(
             BorderedButton(text = "Accept", onClick = { vm.respondDraw(true) })
             Spacer(Modifier.height(8.dp))
             BorderedButton(text = "Decline", onClick = { vm.respondDraw(false) })
+        }
+    }
+
+    state.takebackIncoming?.let { plies ->
+        SquareDialog(onDismiss = { vm.respondTakeback(false) }) {
+            DialogTitle("Takeback")
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = if (plies == 1) {
+                    "Your friend asks to take back their last move."
+                } else {
+                    "Your friend asks to take back the last 2 moves."
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MonoTheme.colors.textSecondary
+            )
+            Spacer(Modifier.height(16.dp))
+            BorderedButton(text = "Accept", onClick = { vm.respondTakeback(true) })
+            Spacer(Modifier.height(8.dp))
+            BorderedButton(text = "Decline", onClick = { vm.respondTakeback(false) })
+        }
+    }
+
+    if (!state.over && showAddTimeDialog) {
+        val options = listOf(60_000L to "+1 min", 180_000L to "+3 min", 300_000L to "+5 min")
+        SquareDialog(onDismiss = { showAddTimeDialog = false }) {
+            DialogTitle("Add time")
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "Ask your friend to add extra time to your clock.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MonoTheme.colors.textSecondary
+            )
+            Spacer(Modifier.height(16.dp))
+            options.forEach { (extraMs, label) ->
+                BorderedButton(
+                    text = label,
+                    onClick = {
+                        showAddTimeDialog = false
+                        vm.requestAddTime(extraMs)
+                    }
+                )
+                Spacer(Modifier.height(8.dp))
+            }
+            BorderedButton(text = "Cancel", onClick = { showAddTimeDialog = false })
+        }
+    }
+
+    state.addTimeIncomingMs?.let { extraMs ->
+        SquareDialog(onDismiss = { vm.respondAddTime(false) }) {
+            DialogTitle("Add time")
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "Your friend asks for ${formatExtraTime(extraMs)} on their clock.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MonoTheme.colors.textSecondary
+            )
+            Spacer(Modifier.height(16.dp))
+            BorderedButton(text = "Accept", onClick = { vm.respondAddTime(true) })
+            Spacer(Modifier.height(8.dp))
+            BorderedButton(text = "Decline", onClick = { vm.respondAddTime(false) })
         }
     }
 
@@ -465,10 +574,15 @@ private fun ClockRow(
     materialLead: Int,
     ms: Long,
     active: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    unlimitedTime: Boolean = false,
+    showAddTime: Boolean = false,
+    addTimeSent: Boolean = false,
+    addTimeEnabled: Boolean = false,
+    onRequestAddTime: () -> Unit = {}
 ) {
     val mono = MonoTheme.colors
-    val lowTime = active && ms in 1L..20_000L
+    val lowTime = !unlimitedTime && active && ms in 1L..20_000L
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -487,19 +601,33 @@ private fun ClockRow(
             if (capturedPieces.isNotEmpty() || materialLead > 0) {
                 Spacer(Modifier.height(2.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    capturedPieces.take(12).forEach { pieceType ->
-                        val signedCode = if (enemyIsWhite) pieceType else -pieceType
-                        val resId = ChessPieces.drawableRes(signedCode)
-                        if (resId != null) {
-                            Image(
-                                painter = painterResource(resId),
-                                contentDescription = null,
-                                modifier = Modifier.size(14.dp)
-                            )
+                    if (capturedPieces.isNotEmpty()) {
+                        val trayModifier = if (mono.isDark) {
+                            Modifier
+                                .background(DarkBoardPalette.darkSquare)
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                        } else {
+                            Modifier
+                        }
+                        Row(
+                            modifier = trayModifier,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            capturedPieces.take(12).forEach { pieceType ->
+                                val signedCode = if (enemyIsWhite) pieceType else -pieceType
+                                val resId = ChessPieces.drawableRes(signedCode)
+                                if (resId != null) {
+                                    Image(
+                                        painter = painterResource(resId),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                     if (materialLead > 0) {
-                        Spacer(Modifier.width(4.dp))
+                        Spacer(Modifier.width(if (capturedPieces.isNotEmpty()) 5.dp else 0.dp))
                         Text(
                             text = "+$materialLead",
                             fontFamily = MonoFont,
@@ -510,13 +638,26 @@ private fun ClockRow(
                 }
             }
         }
-        Spacer(Modifier.width(12.dp))
+        if (showAddTime) {
+            Spacer(Modifier.width(8.dp))
+            StepButton(
+                label = if (addTimeSent) "Sent" else "+Time",
+                enabled = addTimeEnabled,
+                width = 58.dp,
+                height = 34.dp,
+                onClick = onRequestAddTime
+            )
+            Spacer(Modifier.width(10.dp))
+        } else {
+            Spacer(Modifier.width(12.dp))
+        }
         Text(
-            text = formatClockMs(ms),
+            text = formatMatchClock(ms, unlimitedTime),
             fontFamily = MonoFont,
             style = MaterialTheme.typography.titleLarge,
-            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+            fontWeight = if (!unlimitedTime && active) FontWeight.Bold else FontWeight.Normal,
             color = when {
+                unlimitedTime -> mono.textMuted
                 lowTime -> BlunderRed
                 active -> mono.textPrimary
                 else -> mono.textMuted
@@ -526,11 +667,17 @@ private fun ClockRow(
 }
 
 @Composable
-private fun StepButton(label: String, enabled: Boolean, onClick: () -> Unit) {
+private fun StepButton(
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    width: Dp = 40.dp,
+    height: Dp = 40.dp
+) {
     val mono = MonoTheme.colors
     Box(
         modifier = Modifier
-            .size(width = 40.dp, height = 34.dp)
+            .size(width = width, height = height)
             .border(1.dp, mono.textMuted.copy(alpha = if (enabled) 0.6f else 0.25f))
             .background(if (enabled) mono.surface else Color.Transparent)
             .clickable(enabled = enabled, onClick = onClick),
@@ -558,6 +705,10 @@ private fun statusText(state: MatchState): String {
     if (state.premoves.isNotEmpty()) {
         return "Premove queued (${state.premoves.size}) · tap to clear"
     }
+    if (state.takebackSent) return "Takeback requested"
+    if (state.takebackDeclined) return "Takeback declined"
+    if (state.addTimeSentMs > 0L) return "Time request sent"
+    if (state.addTimeDeclined) return "Time request declined"
     if (state.engineThinking) return "Stockfish thinking"
     val inCheck = state.checkSquare >= 0
     return if (state.whiteToMove == state.iAmWhite) {
@@ -600,11 +751,18 @@ private fun PromotionDialog(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     if (resId != null) {
-                        Image(
-                            painter = painterResource(resId),
-                            contentDescription = label,
-                            modifier = Modifier.size(38.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(46.dp)
+                                .background(if (mono.isDark) DarkBoardPalette.darkSquare else Color.Transparent),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Image(
+                                painter = painterResource(resId),
+                                contentDescription = label,
+                                modifier = Modifier.size(38.dp)
+                            )
+                        }
                         Spacer(Modifier.height(6.dp))
                     }
                     Text(
@@ -626,8 +784,7 @@ private fun GameOverPanel(
     state: MatchState,
     onRematch: () -> Unit,
     onAnalysis: () -> Unit,
-    onInspectBoard: () -> Unit,
-    onNewGame: () -> Unit
+    onDismiss: () -> Unit
 ) {
     val isFriend = !state.againstStockfish
     val rematchEnabled = when {
@@ -635,7 +792,7 @@ private fun GameOverPanel(
         isFriend && state.rematchSent -> false
         else -> true
     }
-    SquareDialog(onDismiss = onInspectBoard, dismissible = true) {
+    SquareDialog(onDismiss = onDismiss, dismissible = true) {
         Text(
             text = state.overTitle ?: "Game over",
             style = MaterialTheme.typography.headlineMedium,
@@ -659,14 +816,10 @@ private fun GameOverPanel(
             onClick = onRematch,
             enabled = rematchEnabled
         )
-        Spacer(Modifier.height(8.dp))
         if (state.savedGameId != null) {
-            BorderedButton(text = "Analysis", onClick = onAnalysis)
             Spacer(Modifier.height(8.dp))
+            BorderedButton(text = "Analysis", onClick = onAnalysis)
         }
-        BorderedButton(text = "Inspect board", onClick = onInspectBoard)
-        Spacer(Modifier.height(8.dp))
-        BorderedButton(text = "New game", onClick = onNewGame)
     }
 }
 

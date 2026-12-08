@@ -182,6 +182,7 @@ object HumanThinkTime {
 
         val baseTarget = 450f + (5_400f - 450f) * refined.pow(1.30f)
         val tcScale = when {
+            baseTimeMs <= 0L -> 1.12f
             baseTimeMs <= 90_000L -> 0.55f
             baseTimeMs <= 210_000L -> 0.80f
             baseTimeMs <= 450_000L -> 1.00f
