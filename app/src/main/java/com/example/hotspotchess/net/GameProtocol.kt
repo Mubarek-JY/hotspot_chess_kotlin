@@ -19,6 +19,13 @@ sealed class NetMsg {
     data class AddTimeAccept(val extraMs: Long) : NetMsg()
     data object AddTimeDecline : NetMsg()
     data class ClockSync(val whiteMs: Long, val blackMs: Long) : NetMsg()
+    data class Resume(
+        val youAreWhite: Boolean,
+        val baseTimeMs: Long,
+        val whiteMs: Long,
+        val blackMs: Long,
+        val ucis: List<String>
+    ) : NetMsg()
     data class Chat(val text: String) : NetMsg()
 }
 
@@ -45,6 +52,20 @@ object GameProtocol {
         is NetMsg.AddTimeAccept -> "ADD_TIME_ACCEPT ${msg.extraMs}"
         NetMsg.AddTimeDecline -> "ADD_TIME_DECLINE"
         is NetMsg.ClockSync -> "CLOCK_SYNC ${msg.whiteMs} ${msg.blackMs}"
+        is NetMsg.Resume -> buildString {
+            append("RESUME ")
+            append(if (msg.youAreWhite) "w" else "b")
+            append(' ')
+            append(msg.baseTimeMs)
+            append(' ')
+            append(msg.whiteMs)
+            append(' ')
+            append(msg.blackMs)
+            if (msg.ucis.isNotEmpty()) {
+                append(' ')
+                append(msg.ucis.joinToString(","))
+            }
+        }
         is NetMsg.Chat -> "CHAT ${escapeChat(msg.text)}"
     }
 
@@ -96,6 +117,22 @@ object GameProtocol {
                 val whiteMs = p.getOrNull(1)?.toLongOrNull()?.takeIf { it >= 0L } ?: return null
                 val blackMs = p.getOrNull(2)?.toLongOrNull()?.takeIf { it >= 0L } ?: return null
                 NetMsg.ClockSync(whiteMs, blackMs)
+            }
+            "RESUME" -> {
+                val youAreWhite = when (p.getOrNull(1)) {
+                    "w" -> true
+                    "b" -> false
+                    else -> return null
+                }
+                val baseTimeMs = p.getOrNull(2)?.toLongOrNull() ?: return null
+                val whiteMs = p.getOrNull(3)?.toLongOrNull()?.takeIf { it >= 0L } ?: return null
+                val blackMs = p.getOrNull(4)?.toLongOrNull()?.takeIf { it >= 0L } ?: return null
+                val ucis = p.getOrNull(5)
+                    ?.takeIf { it.isNotBlank() }
+                    ?.split(",")
+                    ?.filter { it.isNotBlank() }
+                    ?: emptyList()
+                NetMsg.Resume(youAreWhite, baseTimeMs, whiteMs, blackMs, ucis)
             }
             else -> null
         }

@@ -16,7 +16,9 @@ class GameSession(
     val againstStockfish: Boolean,
     val iAmWhite: Boolean,
     val baseTimeMs: Long,
-    val engineSkill: Int = 10
+    val engineSkill: Int = 10,
+    val hostRole: Boolean? = null,
+    val peerIp: String = ""
 ) {
     val game = Game()
     val moveHistory = ArrayList<String>()
@@ -97,5 +99,13 @@ class GameSession(
             sanMoves = moveHistory.toList(),
             baseTimeMs = baseTimeMs
         )
+    }
+
+    fun replayMoves(ucis: List<String>) {
+        for (uci in ucis) {
+            val move = game.pos.uciToMove(uci) ?: break
+            game.play(move)
+            recordMove(move)
+        }
     }
 }

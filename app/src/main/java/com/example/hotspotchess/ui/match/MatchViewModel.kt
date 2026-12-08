@@ -82,6 +82,7 @@ data class MatchState(
     val addTimeIncomingMs: Long? = null,
     val addTimeDeclined: Boolean = false,
     val peerDisconnected: Boolean = false,
+    val canResume: Boolean = false,
     val savedGameId: Long? = null,
     val engineThinking: Boolean = false,
     val opponentName: String = "Friend",
@@ -94,11 +95,10 @@ data class MatchState(
     val unreadChat: Int = 0
 ) {
     val bottomIsWhite: Boolean get() = !flipped
-    val canPremove: Boolean get() = started && !over && !canMove && viewedPly == lastPly &&
+    val canPremove: Boolean get() = started && !over && !peerDisconnected && !canMove && viewedPly == lastPly &&
         takebackIncoming == null && !takebackSent
-    val canTakeback: Boolean get() = started && !over && viewedPly == lastPly &&
+    val canTakeback: Boolean get() = started && !over && !peerDisconnected && viewedPly == lastPly &&
         takebackIncoming == null && !takebackSent && !drawIncoming && !drawSent &&
-        !peerDisconnected &&
         moveHistory.size >= if (whiteToMove == iAmWhite) 2 else 1
     val canRequestAddTime: Boolean get() = started && !over && !againstStockfish && !unlimitedTime &&
         !peerDisconnected && addTimeIncomingMs == null && addTimeSentMs == 0L &&
@@ -125,6 +125,7 @@ class MatchViewModel(app: Application) : AndroidViewModel(app) {
     private var engineThinkJob: Job? = null
     private var ticker: Job? = null
     private var addTimeRequestedAtPly: Int = -1
+    private var lastPeerIp: String = 
 
     override fun onCleared() {
         stopAll()
@@ -136,6 +137,7 @@ class MatchViewModel(app: Application) : AndroidViewModel(app) {
     fun host(baseTimeMs: Long, hostWhite: Boolean) {
         stopAll()
         val ip = resolveHostIp()
+        lastPeerIp = ""
         _state.value = MatchState(hosting = true, lobbyIp = ip)
 
         val srv = Server()
@@ -154,7 +156,7 @@ class MatchViewModel(app: Application) : AndroidViewModel(app) {
                         onClose = { viewModelScope.launch(Dispatchers.Main) { onNetDisconnected() } }
                     )
                     c.send(GameProtocol.encode(NetMsg.Start(white = !hostWhite, baseTimeMs = baseTimeMs)))
-                    startFriendMatch(hostWhite, baseTimeMs)
+                    startFriendMatch(hostWhite, baseTimeMs, hostRole = true)
                 }
             },
             onError = { err ->
@@ -179,6 +181,7 @@ class MatchViewModel(app: Application) : AndroidViewModel(app) {
     fun join(ip: String) {
         stopAll()
         val target = ip.trim()
+        lastPeerIp = target
         _state.value = MatchState(connecting = true, lobbyIp = target)
         NetworkDiscovery.bindToWifi(getApplication())
 
@@ -212,7 +215,100 @@ class MatchViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    /** Reconnect a disconnected friend match and continue from the saved local state. */
+    fun resume() {
+        val s = session ?: return
+        if (s.againstStockfish || !s.over || _state.value.canResume.not()) return
+        val hostRole = s.hostRole ?: return
+        val ip = if (hostRole) resolveHostIp() else _state.value.lobbyIp.trim().ifEmpty { lastPeerIp }
+        if (!hostRole && !QrHelper.isValidIpv4(ip)) {
+            _state.value = _state.value.copy(lobbyError = "Host address missing. Go back and rejoin using the host IP.")
+            return
+        }
+
+        server?.stop()
+        server = null
+        conn?.close()
+        conn = null
+        NetworkDiscovery.clearNetworkBinding(getApplication())
+
+        _state.value = _state.value.copy(
+            hosting = hostRole,
+            connecting = !hostRole,
+            lobbyConnected = false,
+            lobbyIp = ip,
+            lobbyError = null,
+            rematchSent = false,
+            rematchIncoming = false,
+            rematchDeclined = false
+        )
+        if (!hostRole) NetworkDiscovery.bindToWifi(getApplication())
+
+        if (hostRole) {
+            val srv = Server()
+            server = srv
+            srv.start(
+                onConn = { c ->
+                    viewModelScope.launch(Dispatchers.Main) {
+                        if (server !== srv || session !== s) {
+                            c.close()
+                            return@launch
+                        }
+                        server = null
+                        attachFriendConnection(c)
+                        _state.value = _state.value.copy(hosting = false, connecting = false, lobbyConnected = true, lobbyError = null)
+                        sendResumeSnapshot(s)
+                        // Resume locally too; peer's snapshot will also be handled (idempotent).
+                        resumeSession(s)
+                    }
+                },
+                onError = { err ->
+                    viewModelScope.launch(Dispatchers.Main) {
+                        if (server === srv && session === s) {
+                            server = null
+                            _state.value = _state.value.copy(hosting = false, connecting = false, lobbyError = err)
+                        }
+                    }
+                }
+            )
+        } else {
+            connectTo(
+                ip = ip,
+                onOk = { c ->
+                    viewModelScope.launch(Dispatchers.Main) {
+                        if (session !== s) {
+                            c.close()
+                            return@launch
+                        }
+                        attachFriendConnection(c)
+                        _state.value = _state.value.copy(hosting = false, connecting = false, lobbyConnected = true, lobbyError = null)
+                        sendResumeSnapshot(s)
+                        // Wait for host snapshot to arrive; but also resume locally so both sides can continue
+                        // even if messages cross. Receiving RESUME is idempotent.
+                        resumeSession(s)
+                    }
+                },
+                onError = { err ->
+                    viewModelScope.launch(Dispatchers.Main) {
+                        if (session === s) {
+                            _state.value = _state.value.copy(hosting = false, connecting = false, lobbyConnected = false, lobbyError = err)
+                        }
+                    }
+                }
+            )
+        }
+    }
+
     fun cancelLobby() {
+        val s = session
+        // Don't wipe an active/resumable match when canceling a reconnect attempt.
+        if (s != null && !s.againstStockfish && (s.over || _state.value.canResume || _state.value.peerDisconnected)) {
+            server?.stop(); server = null
+            conn?.close(); conn = null
+            NetworkDiscovery.clearNetworkBinding(getApplication())
+            _state.value = _state.value.copy(hosting = false, connecting = false, lobbyConnected = false)
+            return
+        }
         stopAll()
     }
 
@@ -432,14 +528,77 @@ class MatchViewModel(app: Application) : AndroidViewModel(app) {
 
     // region Match lifecycle
 
-    private fun startFriendMatch(white: Boolean, baseTimeMs: Long) {
+    private fun startFriendMatch(white: Boolean, baseTimeMs: Long, hostRole: Boolean) {
         stopStockfish()
         val newSession = GameSession(
             againstStockfish = false,
             iAmWhite = white,
-            baseTimeMs = baseTimeMs
+            baseTimeMs = baseTimeMs,
+            hostRole = hostRole
         )
         beginSession(newSession)
+    }
+
+    private fun attachFriendConnection(c: Connection) {
+        conn = c
+        c.listen(
+            onLine = { line -> viewModelScope.launch(Dispatchers.Main) { onNetLine(line) } },
+            onClose = { viewModelScope.launch(Dispatchers.Main) { onNetDisconnected() } }
+        )
+    }
+
+    private fun sendResumeSnapshot(s: GameSession) {
+        commitClockElapsed(s)
+        conn?.send(
+            GameProtocol.encode(
+                NetMsg.Resume(
+                    youAreWhite = !s.iAmWhite,
+                    baseTimeMs = s.baseTimeMs,
+                    whiteMs = s.clockWhiteMs,
+                    blackMs = s.clockBlackMs,
+                    ucis = s.moveSnapshots.drop(1).mapNotNull { it?.uci() }
+                )
+            )
+        )
+    }
+
+    private fun resumeSession(s: GameSession) {
+        s.over = false
+        s.opponentDrawOfferPending = false
+        s.myDrawOfferPending = false
+        s.gameSaved = false
+        s.lastSavedGame = null
+        s.pendingPremoves.clear()
+        s.clockAnchor = SystemClock.elapsedRealtime()
+        addTimeRequestedAtPly = -1
+        _state.value = _state.value.copy(
+            started = true,
+            over = false,
+            result = null,
+            overTitle = null,
+            peerDisconnected = false,
+            canResume = false,
+            connecting = false,
+            hosting = false,
+            lobbyConnected = false,
+            lobbyError = null,
+            rematchSent = false,
+            rematchIncoming = false,
+            rematchDeclined = false,
+            drawSent = false,
+            drawIncoming = false,
+            takebackSent = false,
+            takebackPlies = 0,
+            takebackIncoming = null,
+            takebackDeclined = false,
+            addTimeSentMs = 0L,
+            addTimeIncomingMs = null,
+            addTimeDeclined = false,
+            engineThinking = false,
+            savedGameId = null
+        )
+        refresh(rebuildBoard = true)
+        if (!s.isUnlimited) startTicker()
     }
 
     private fun beginSession(newSession: GameSession) {
@@ -458,6 +617,57 @@ class MatchViewModel(app: Application) : AndroidViewModel(app) {
         )
         refresh(rebuildBoard = true)
         if (!newSession.isUnlimited) startTicker()
+    }
+
+    private fun beginSessionFromResume(s: GameSession) {
+        s.clockAnchor = SystemClock.elapsedRealtime()
+        s.over = false
+        s.opponentDrawOfferPending = false
+        s.myDrawOfferPending = false
+        s.pendingPremoves.clear()
+        addTimeRequestedAtPly = -1
+        _state.value = MatchState(
+            started = true,
+            iAmWhite = s.iAmWhite,
+            againstStockfish = s.againstStockfish,
+            unlimitedTime = s.isUnlimited,
+            whiteMs = s.clockWhiteMs,
+            blackMs = s.clockBlackMs,
+            flipped = !s.iAmWhite,
+            opponentName = "Friend"
+        )
+        refresh(rebuildBoard = true)
+        if (!s.isUnlimited) startTicker()
+    }
+
+    private fun tryRestoreSession(msg: NetMsg.Resume): GameSession? {
+        val existing = session
+        val hostRole = existing?.hostRole ?: false
+        if (existing != null && !existing.againstStockfish) {
+            // If we already have the same game, keep local session (host/authoritative local state).
+            val localUcis = existing.moveSnapshots.drop(1).mapNotNull { it?.uci() }
+            if (existing.iAmWhite == msg.youAreWhite && existing.baseTimeMs == msg.baseTimeMs && localUcis == msg.ucis) {
+                existing.clockWhiteMs = msg.whiteMs
+                existing.clockBlackMs = msg.blackMs
+                existing.hostRole = hostRole
+                return existing
+            }
+        }
+
+        val rebuilt = GameSession(
+            againstStockfish = false,
+            iAmWhite = msg.youAreWhite,
+            baseTimeMs = msg.baseTimeMs,
+            hostRole = hostRole
+        )
+        rebuilt.replayMoves(msg.ucis)
+        // Validate replay produced exactly requested moves.
+        val replayed = rebuilt.moveSnapshots.drop(1).mapNotNull { it?.uci() }
+        if (replayed != msg.ucis) return null
+        rebuilt.clockWhiteMs = msg.whiteMs
+        rebuilt.clockBlackMs = msg.blackMs
+        rebuilt.viewedPly = rebuilt.positionHistory.lastIndex
+        return rebuilt
     }
 
     private fun finishGame(resultMessage: String, dialogTitle: String) {
@@ -523,6 +733,7 @@ class MatchViewModel(app: Application) : AndroidViewModel(app) {
         stopStockfish()
         session = null
         addTimeRequestedAtPly = -1
+        lastPeerIp = ""
         _state.value = MatchState()
     }
 
@@ -605,7 +816,28 @@ class MatchViewModel(app: Application) : AndroidViewModel(app) {
                     hosting = false,
                     lobbyConnected = false
                 )
-                startFriendMatch(msg.white, msg.baseTimeMs)
+                startFriendMatch(msg.white, msg.baseTimeMs, hostRole = false)
+            }
+
+            is NetMsg.Resume -> {
+                val resumed = tryRestoreSession(msg)
+                if (resumed != null) {
+                    session = resumed
+                    beginSessionFromResume(resumed)
+                    _state.value = _state.value.copy(
+                        connecting = false,
+                        hosting = false,
+                        lobbyConnected = false,
+                        lobbyError = null
+                    )
+                } else {
+                    _state.value = _state.value.copy(
+                        connecting = false,
+                        hosting = false,
+                        lobbyConnected = false,
+                        lobbyError = "Could not resume game (state mismatch)"
+                    )
+                }
             }
 
             is NetMsg.MoveMsg -> {
@@ -683,7 +915,7 @@ class MatchViewModel(app: Application) : AndroidViewModel(app) {
 
             NetMsg.RematchAccept -> {
                 if (s == null || !s.over) return
-                startFriendMatch(!s.iAmWhite, s.baseTimeMs)
+                startFriendMatch(!s.iAmWhite, s.baseTimeMs, hostRole = s.hostRole == true)
             }
 
             NetMsg.RematchDecline -> {
@@ -763,12 +995,39 @@ class MatchViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun onNetDisconnected() {
         val s = session
-        if (s != null && !s.over) {
-            finishGame("Connection lost", "Disconnected")
-            _state.value = _state.value.copy(peerDisconnected = true)
-        } else if (s != null && s.over) {
+        conn = null
+        if (s != null && !s.againstStockfish && !s.over) {
+            // Freeze the match so it can be resumed from the last known position.
+            commitClockElapsed(s)
+            ticker?.cancel()
+            ticker = null
+            engineThinkJob?.cancel()
+            engineThinkJob = null
+            s.pendingPremoves.clear()
+            s.myDrawOfferPending = false
+            s.opponentDrawOfferPending = false
             _state.value = _state.value.copy(
                 peerDisconnected = true,
+                canResume = true,
+                result = "Connection lost",
+                overTitle = "Disconnected",
+                canMove = false,
+                drawSent = false,
+                drawIncoming = false,
+                takebackSent = false,
+                takebackPlies = 0,
+                takebackIncoming = null,
+                addTimeSentMs = 0L,
+                addTimeIncomingMs = null,
+                rematchSent = false,
+                rematchIncoming = false,
+                engineThinking = false
+            )
+            refresh(rebuildBoard = true, liveClocks = false)
+        } else if (s != null && !s.againstStockfish && s.over) {
+            _state.value = _state.value.copy(
+                peerDisconnected = true,
+                canResume = false,
                 rematchSent = false,
                 rematchIncoming = false
             )
@@ -829,7 +1088,7 @@ class MatchViewModel(app: Application) : AndroidViewModel(app) {
         if (accept) {
             if (_state.value.peerDisconnected) return
             conn?.send(GameProtocol.encode(NetMsg.RematchAccept))
-            startFriendMatch(!s.iAmWhite, s.baseTimeMs)
+            startFriendMatch(!s.iAmWhite, s.baseTimeMs, hostRole = s.hostRole == true)
         } else {
             conn?.send(GameProtocol.encode(NetMsg.RematchDecline))
         }
@@ -985,7 +1244,7 @@ class MatchViewModel(app: Application) : AndroidViewModel(app) {
             checkSquare = if (pos.inCheck()) pos.kingSq(pos.white) else -1,
             over = s.over,
             result = s.game.result ?: _state.value.result,
-            canMove = !s.over && s.myTurn() && live,
+            canMove = !s.over && !_state.value.peerDisconnected && s.myTurn() && live,
             premoves = if (showPremovePreview) s.pendingPremoves.toList() else emptyList(),
             premoveSquares = premoveSquares,
             capturedWhitePieces = capturedWhite,

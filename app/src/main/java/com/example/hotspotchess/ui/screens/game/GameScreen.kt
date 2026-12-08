@@ -406,12 +406,45 @@ fun GameScreen(
         GameOverPanel(
             state = state,
             onRematch = vm::requestRematch,
+            onResume = vm::resume,
             onAnalysis = {
                 showGameOverDialog = false
                 state.savedGameId?.let(onAnalysis)
             },
             onDismiss = { showGameOverDialog = false }
         )
+    }
+
+    if (!state.over && state.peerDisconnected && state.canResume) {
+        SquareDialog(onDismiss = { }, dismissible = false) {
+            DialogTitle("Connection lost")
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "The connection dropped. Keep this screen open and reconnect to continue from where you stopped.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MonoTheme.colors.textSecondary
+            )
+            if (state.lobbyError != null) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    state.lobbyError ?: "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = BlunderRed
+                )
+            }
+            Spacer(Modifier.height(16.dp))
+            BorderedButton(
+                text = when {
+                    state.hosting -> "Waiting for opponent..."
+                    state.connecting -> "Reconnecting..."
+                    else -> "Resume game"
+                },
+                onClick = vm::resume,
+                enabled = !state.hosting && !state.connecting
+            )
+            Spacer(Modifier.height(8.dp))
+            BorderedButton(text = "Leave", onClick = ::leave)
+        }
     }
 
     if (state.over && state.rematchIncoming) {
@@ -701,6 +734,7 @@ private fun sideName(state: MatchState, white: Boolean): String {
 private fun statusText(state: MatchState): String {
     if (!state.started) return ""
     if (state.over) return state.result ?: "Game over"
+    if (state.peerDisconnected && state.canResume) return "Disconnected · resume to continue"
     if (state.viewedPly != state.lastPly) return "Reviewing ${state.viewedPly}/${state.lastPly} · tap for live"
     if (state.premoves.isNotEmpty()) {
         return "Premove queued (${state.premoves.size}) · tap to clear"
@@ -783,6 +817,7 @@ private fun PromotionDialog(
 private fun GameOverPanel(
     state: MatchState,
     onRematch: () -> Unit,
+    onResume: () -> Unit,
     onAnalysis: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -804,7 +839,19 @@ private fun GameOverPanel(
             style = MaterialTheme.typography.bodyMedium,
             color = MonoTheme.colors.textSecondary
         )
+        if (state.peerDisconnected && state.canResume) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "Connection lost. You can resume from where the game stopped when both phones reconnect.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MonoTheme.colors.textMuted
+            )
+        }
         Spacer(Modifier.height(18.dp))
+        if (state.canResume) {
+            BorderedButton(text = "Resume game", onClick = onResume)
+            Spacer(Modifier.height(8.dp))
+        }
         BorderedButton(
             text = when {
                 isFriend && state.peerDisconnected -> "Opponent left"
